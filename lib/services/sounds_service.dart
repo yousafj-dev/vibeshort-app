@@ -11,7 +11,13 @@ import 'package:vibeshort/models/vibe_video.dart';
 ///
 /// ONLY royalty-free tracks are listed: every entry is a CC0 /
 /// public-domain track (Kevin MacLeod, FreePD.com and friends —
-/// the same library the project's other apps draw from). The audio
+/// the same library the project's other apps draw from).
+/// Nov 30 2026 expansion (+29): more FreePD.com CC0 tracks, taken
+/// from the CC0 mirror at archive.org/details/abook-music-freepd-cc0
+/// (item license CC0 1.0; per-track credits in that item's
+/// ATTRIBUTION.txt), each trimmed to a 60-second clip; plus the
+/// Qaumi Tarana performed by the U.S. Navy Band (public domain,
+/// via Wikimedia Commons). The audio
 /// files are hosted on the project's Cloudinary next to the
 /// uploaded videos — nothing is bundled into the APK, so the app
 /// stays slim; a track is downloaded once, on first selection, and
@@ -137,6 +143,244 @@ class BuiltInSounds {
       url:
           'https://res.cloudinary.com/q76vpymr/video/upload/v1792772214/vibeshort_sounds/ixar3hni2hecvzykvfnr.m4a',
       durationSec: 139,
+    ),
+    // --- Beats & upbeat (library expansion, Nov 30 2026) ---
+    VibeSound(
+      id: 'sound_meditating_beat',
+      name: 'Meditating Beat',
+      artist: 'FreePD.com',
+      url:
+          'https://res.cloudinary.com/q76vpymr/video/upload/v1796020846/vibeshort_sounds/ojh2lnfcy78imdtvilin.m4a',
+      durationSec: 60,
+    ),
+    VibeSound(
+      id: 'sound_be_chillin',
+      name: 'Be Chillin',
+      artist: 'FreePD.com',
+      url:
+          'https://res.cloudinary.com/q76vpymr/video/upload/v1796020855/vibeshort_sounds/gabwb4f7lavawll8tokx.m4a',
+      durationSec: 60,
+    ),
+    VibeSound(
+      id: 'sound_be_jammin',
+      name: 'Be Jammin',
+      artist: 'FreePD.com',
+      url:
+          'https://res.cloudinary.com/q76vpymr/video/upload/v1796020856/vibeshort_sounds/nzwx4gqrfl7beh8rf2z0.m4a',
+      durationSec: 60,
+    ),
+    VibeSound(
+      id: 'sound_stereotype_news',
+      name: 'Stereotype News',
+      artist: 'FreePD.com',
+      url:
+          'https://res.cloudinary.com/q76vpymr/video/upload/v1796020858/vibeshort_sounds/dmcqdfecdsbvptiw119v.m4a',
+      durationSec: 60,
+    ),
+    VibeSound(
+      id: 'sound_energizing',
+      name: 'Energizing',
+      artist: 'FreePD.com',
+      url:
+          'https://res.cloudinary.com/q76vpymr/video/upload/v1796020859/vibeshort_sounds/nrcyyxi0tjebstc76ao5.m4a',
+      durationSec: 60,
+    ),
+    VibeSound(
+      id: 'sound_drop_point',
+      name: 'Drop Point',
+      artist: 'FreePD.com',
+      url:
+          'https://res.cloudinary.com/q76vpymr/video/upload/v1796020861/vibeshort_sounds/qm4easx14ss3xn1cbr1b.m4a',
+      durationSec: 60,
+    ),
+    // --- Funny / comedy (library expansion, Nov 30 2026) ---
+    VibeSound(
+      id: 'sound_night_in_the_castle',
+      name: 'Night in the Castle',
+      artist: 'FreePD.com',
+      url:
+          'https://res.cloudinary.com/q76vpymr/video/upload/v1796020864/vibeshort_sounds/v0ztifzcy4kqlzqidd5c.m4a',
+      durationSec: 60,
+    ),
+    VibeSound(
+      id: 'sound_attic_secrets',
+      name: 'Attic Secrets',
+      artist: 'FreePD.com',
+      url:
+          'https://res.cloudinary.com/q76vpymr/video/upload/v1796020865/vibeshort_sounds/acb9lgebvjxm6dqkulsr.m4a',
+      durationSec: 60,
+    ),
+    VibeSound(
+      id: 'sound_joeys_song',
+      name: 'Joey\'s Song',
+      artist: 'FreePD.com',
+      url:
+          'https://res.cloudinary.com/q76vpymr/video/upload/v1796020866/vibeshort_sounds/d3vjgyz7gmbvumqjtm7k.m4a',
+      durationSec: 60,
+    ),
+    VibeSound(
+      id: 'sound_monsters_in_hotel',
+      name: 'Monsters in Hotel',
+      artist: 'FreePD.com',
+      url:
+          'https://res.cloudinary.com/q76vpymr/video/upload/v1796020868/vibeshort_sounds/xoa8klyckql3md9a7qcn.m4a',
+      durationSec: 60,
+    ),
+    VibeSound(
+      id: 'sound_holiday_weasel',
+      name: 'Holiday Weasel',
+      artist: 'FreePD.com',
+      url:
+          'https://res.cloudinary.com/q76vpymr/video/upload/v1796020870/vibeshort_sounds/ym5j7olqtgonawmpjgb0.m4a',
+      durationSec: 60,
+    ),
+    // --- Motivational / epic (library expansion, Nov 30 2026) ---
+    VibeSound(
+      id: 'sound_big_eyes',
+      name: 'Big Eyes',
+      artist: 'FreePD.com',
+      url:
+          'https://res.cloudinary.com/q76vpymr/video/upload/v1796020871/vibeshort_sounds/agwenka6ky0sgbardcfy.m4a',
+      durationSec: 60,
+    ),
+    VibeSound(
+      id: 'sound_night_vigil',
+      name: 'Night Vigil',
+      artist: 'FreePD.com',
+      url:
+          'https://res.cloudinary.com/q76vpymr/video/upload/v1796020873/vibeshort_sounds/nygrf4thdfunjrl8dzni.m4a',
+      durationSec: 60,
+    ),
+    VibeSound(
+      id: 'sound_emotional_blockbuster',
+      name: 'Emotional Blockbuster 2',
+      artist: 'FreePD.com',
+      url:
+          'https://res.cloudinary.com/q76vpymr/video/upload/v1796020874/vibeshort_sounds/nflugdnlvaf0srgzhyp5.m4a',
+      durationSec: 60,
+    ),
+    VibeSound(
+      id: 'sound_black_knight',
+      name: 'Black Knight',
+      artist: 'FreePD.com',
+      url:
+          'https://res.cloudinary.com/q76vpymr/video/upload/v1796020876/vibeshort_sounds/yftm9wegcdl3hn50h7tz.m4a',
+      durationSec: 60,
+    ),
+    VibeSound(
+      id: 'sound_inspiration',
+      name: 'Inspiration',
+      artist: 'FreePD.com',
+      url:
+          'https://res.cloudinary.com/q76vpymr/video/upload/v1796020877/vibeshort_sounds/nameiwc13vwh454so24m.m4a',
+      durationSec: 60,
+    ),
+    VibeSound(
+      id: 'sound_inventing_flight',
+      name: 'Inventing Flight',
+      artist: 'FreePD.com',
+      url:
+          'https://res.cloudinary.com/q76vpymr/video/upload/v1796020879/vibeshort_sounds/ueb2rm6ourn4zxxniftf.m4a',
+      durationSec: 60,
+    ),
+    // --- Desert / ambient (Islamic-safe instrumental) (library expansion, Nov 30 2026) ---
+    VibeSound(
+      id: 'sound_nomadic_sunset',
+      name: 'Nomadic Sunset',
+      artist: 'FreePD.com',
+      url:
+          'https://res.cloudinary.com/q76vpymr/video/upload/v1796020880/vibeshort_sounds/udpep5r6q4wh7pf6xuwm.m4a',
+      durationSec: 60,
+    ),
+    VibeSound(
+      id: 'sound_desert_conflict',
+      name: 'Desert Conflict',
+      artist: 'FreePD.com',
+      url:
+          'https://res.cloudinary.com/q76vpymr/video/upload/v1796020882/vibeshort_sounds/q6tpbfbuzpryb0pkd5cr.m4a',
+      durationSec: 60,
+    ),
+    VibeSound(
+      id: 'sound_desert_fox',
+      name: 'Desert Fox',
+      artist: 'FreePD.com',
+      url:
+          'https://res.cloudinary.com/q76vpymr/video/upload/v1796020884/vibeshort_sounds/snylpwrbwochucywvd3l.m4a',
+      durationSec: 60,
+    ),
+    VibeSound(
+      id: 'sound_waltz_for_naseem',
+      name: 'A Waltz For Naseem',
+      artist: 'FreePD.com',
+      url:
+          'https://res.cloudinary.com/q76vpymr/video/upload/v1796020885/vibeshort_sounds/ebqx4x6h9u0justeu5fy.m4a',
+      durationSec: 60,
+    ),
+    VibeSound(
+      id: 'sound_midnight_green_house',
+      name: 'Midnight in the Green House',
+      artist: 'FreePD.com',
+      url:
+          'https://res.cloudinary.com/q76vpymr/video/upload/v1796020887/vibeshort_sounds/wem40evtjbfgzl8q5gzo.m4a',
+      durationSec: 60,
+    ),
+    // --- Chill / poetry (library expansion, Nov 30 2026) ---
+    VibeSound(
+      id: 'sound_parhelion',
+      name: 'Parhelion',
+      artist: 'FreePD.com',
+      url:
+          'https://res.cloudinary.com/q76vpymr/video/upload/v1796020888/vibeshort_sounds/sm0svbbwjubienby8ik4.m4a',
+      durationSec: 60,
+    ),
+    VibeSound(
+      id: 'sound_romantic_inspiration',
+      name: 'Romantic Inspiration',
+      artist: 'FreePD.com',
+      url:
+          'https://res.cloudinary.com/q76vpymr/video/upload/v1796020889/vibeshort_sounds/wagdrbtfoadzxcj5wupy.m4a',
+      durationSec: 60,
+    ),
+    VibeSound(
+      id: 'sound_pina_colada',
+      name: 'Pina Colada',
+      artist: 'FreePD.com',
+      url:
+          'https://res.cloudinary.com/q76vpymr/video/upload/v1796020891/vibeshort_sounds/wrrciazddcq3wjhhnogr.m4a',
+      durationSec: 60,
+    ),
+    VibeSound(
+      id: 'sound_river_meditation',
+      name: 'River Meditation',
+      artist: 'FreePD.com',
+      url:
+          'https://res.cloudinary.com/q76vpymr/video/upload/v1796020892/vibeshort_sounds/x6r65fvvkji4v1oabvy9.m4a',
+      durationSec: 60,
+    ),
+    VibeSound(
+      id: 'sound_elf_meditation',
+      name: 'Elf Meditation',
+      artist: 'FreePD.com',
+      url:
+          'https://res.cloudinary.com/q76vpymr/video/upload/v1796020894/vibeshort_sounds/lnjrgyrcykkx4xyzvvpk.m4a',
+      durationSec: 60,
+    ),
+    VibeSound(
+      id: 'sound_connecting_rainbows',
+      name: 'Connecting Rainbows',
+      artist: 'FreePD.com',
+      url:
+          'https://res.cloudinary.com/q76vpymr/video/upload/v1796020895/vibeshort_sounds/up6ypipbh4rdur3u77cy.m4a',
+      durationSec: 60,
+    ),
+    // --- Patriotic (library expansion, Nov 30 2026) ---
+    VibeSound(
+      id: 'sound_qaumi_tarana',
+      name: 'Qaumi Tarana (National Anthem)',
+      artist: 'U.S. Navy Band',
+      url:
+          'https://res.cloudinary.com/q76vpymr/video/upload/v1796020897/vibeshort_sounds/rpgrhxd3emwxbssj9avf.m4a',
+      durationSec: 60,
     ),
   ];
 
