@@ -29,6 +29,17 @@ class MainShell extends StatefulWidget {
 class _MainShellState extends State<MainShell> {
   int _index = 0;
 
+  @override
+  void initState() {
+    super.initState();
+    // Signup self-heal: if this account's profile doc could not
+    // be written during signup (a post-create Firestore
+    // failure), create it now from the identity stashed at
+    // signup. Fire-and-forget — the shell renders fine without
+    // the doc meanwhile (every reader has an Auth fallback).
+    FirestoreService.instance.ensureProfileFromPending();
+  }
+
   /// Lets the bottom nav re-tap on Home reach the feed
   /// (fix round, item 7: TikTok-style tap-Home-to-refresh).
   final _homeKey = GlobalKey<HomeScreenState>();
