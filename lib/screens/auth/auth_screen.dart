@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 import 'package:vibeshort/core/theme/app_theme.dart';
 import 'package:vibeshort/services/auth_service.dart';
 import 'package:vibeshort/services/firestore_service.dart';
+import 'package:vibeshort/services/prefs_service.dart';
 import 'package:vibeshort/widgets/main_shell.dart';
 
 /// Login / Sign up screen (email + password).
@@ -103,18 +104,53 @@ class _AuthScreenState extends State<AuthScreen> {
           _toast('Username must be at least 3 characters (a-z, 0-9, . _)');
           return;
         }
-        if (await FirestoreService.instance.usernameTaken(username)) {
+        // The uniqueness check is best-effort: if the CHECK
+        // itself throws (Firestore unreachable — e.g. a Fire
+        // tablet without Google Play Services, the Amazon
+        // review environment), signup proceeds anyway instead
+        // of dying before the account is even created.
+        var taken = false;
+        try {
+          taken = await FirestoreService.instance.usernameTaken(username);
+        } catch (_) {
+          taken = false;
+        }
+        if (taken) {
           _toast('This username is taken. Please pick another one.');
           return;
         }
         final uid = await auth.signUp(email, pass);
-        await auth.updateDisplayName(name);
-        await FirestoreService.instance.createUserProfile(
-          uid: uid,
-          displayName: name,
-          username: username,
-          email: email,
-        );
+        // From here on the account EXISTS — nothing below may
+        // surface as a signup failure (the Amazon rejection:
+        // a post-create step erroring made "Create Account"
+        // look broken even though the account was created).
+        // The display name is cosmetic; its failure is ignored.
+        try {
+          await auth.updateDisplayName(name);
+        } catch (_) {}
+        // The profile doc gets ONE retry; if it still fails,
+        // the chosen identity is stashed locally and the
+        // MainShell self-heal creates the doc on a later
+        // launch — signup itself proceeds into the app now.
+        var profileCreated = false;
+        for (var attempt = 0; attempt < 2 && !profileCreated; attempt++) {
+          try {
+            await FirestoreService.instance.createUserProfile(
+              uid: uid,
+              displayName: name,
+              username: username,
+              email: email,
+            );
+            profileCreated = true;
+          } catch (_) {}
+        }
+        if (!profileCreated) {
+          await PrefsService.savePendingProfile(
+            displayName: name,
+            username: username,
+            email: email,
+          );
+        }
         // Optional referral code: records who invited this
         // user. The code works with or without its "VIBE-"
         // prefix; an unknown code no longer fails silently —
