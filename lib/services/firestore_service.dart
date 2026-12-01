@@ -9,6 +9,7 @@ import 'package:vibeshort/models/vibe_video.dart';
 import 'package:vibeshort/models/vibe_wallet.dart';
 import 'package:vibeshort/models/vibe_comment.dart';
 import 'package:vibeshort/services/auth_service.dart';
+import 'package:vibeshort/services/prefs_service.dart';
 
 /// Firestore access for VibeShort. All collections are namespaced
 /// (`vibeshort_users`, `vibeshort_videos`) inside the shared
@@ -105,6 +106,54 @@ class FirestoreService {
       'suspensionReason': '',
       'createdAt': FieldValue.serverTimestamp(),
     });
+  }
+
+  /// Signup self-heal: creates the profile doc for the signed-in
+  /// user when signup's own write failed after the Auth account
+  /// was created (the chosen identity is stashed in PrefsService
+  /// at signup), and clears the stash once a real profile is in
+  /// place. Called from MainShell on every entry; a no-op for
+  /// the normal case where the doc already exists. A bare doc
+  /// holding only a referral code (the Wallet's ensure step can
+  /// merge-create one) gets the identity filled in by merge, so
+  /// nothing already stored is wiped. Never throws.
+  Future<void> ensureProfileFromPending() async {
+    final uid = AuthService.instance.uid;
+    if (uid == null) return;
+    try {
+      final ref = _users.doc(uid);
+      final doc = await ref.get();
+      if (doc.exists) {
+        final data = doc.data() as Map<String, dynamic>? ?? {};
+        if (((data['username'] ?? '') as String).isNotEmpty) {
+          await PrefsService.clearPendingProfile();
+          return;
+        }
+        final pending = await PrefsService.pendingProfile();
+        if (pending == null) return;
+        await ref.set(
+          {
+            'displayName': pending['displayName'],
+            'username': pending['username'],
+            'email': pending['email'],
+          },
+          SetOptions(merge: true),
+        );
+        await PrefsService.clearPendingProfile();
+        return;
+      }
+      final pending = await PrefsService.pendingProfile();
+      if (pending == null) return;
+      await createUserProfile(
+        uid: uid,
+        displayName: pending['displayName']!,
+        username: pending['username']!,
+        email: pending['email']!,
+      );
+      await PrefsService.clearPendingProfile();
+    } catch (e) {
+      debugPrint('ensureProfileFromPending failed: $e');
+    }
   }
 
   /// Merges the editable profile fields into `vibeshort_users/{uid}`.
