@@ -12,6 +12,10 @@ class PrefsService {
   static const String _lightThemeKey = 'vibeshort_light_theme';
   static const String _accentKey = 'vibeshort_accent_color';
   static const String _lastFeedFirstKey = 'vibeshort_last_feed_first_id';
+  static const String _pendingNameKey = 'vibeshort_pending_profile_name';
+  static const String _pendingUsernameKey =
+      'vibeshort_pending_profile_username';
+  static const String _pendingEmailKey = 'vibeshort_pending_profile_email';
 
   /// Data Saver: when true the feed plays the lighter 540p
   /// Cloudinary variant instead of the 720p one. Read
@@ -100,6 +104,57 @@ class PrefsService {
       await p.setBool(_lightThemeKey, value);
     } catch (e) {
       debugPrint('PrefsService.setLightTheme failed: $e');
+    }
+  }
+
+  /// Signup self-heal stash: the identity chosen at signup,
+  /// saved ONLY when the profile-doc write failed after the
+  /// Auth account was already created, so a later launch can
+  /// create the doc (FirestoreService.ensureProfileFromPending).
+  /// Cleared as soon as the doc exists. Never throws — a stash
+  /// failure must not break the signup that just succeeded.
+  static Future<void> savePendingProfile({
+    required String displayName,
+    required String username,
+    required String email,
+  }) async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      await p.setString(_pendingNameKey, displayName);
+      await p.setString(_pendingUsernameKey, username);
+      await p.setString(_pendingEmailKey, email);
+    } catch (e) {
+      debugPrint('PrefsService.savePendingProfile failed: $e');
+    }
+  }
+
+  /// The stashed signup identity, or null when there is none.
+  /// The username is the load-bearing field — without it there
+  /// is nothing worth healing.
+  static Future<Map<String, String>?> pendingProfile() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      final username = p.getString(_pendingUsernameKey) ?? '';
+      if (username.isEmpty) return null;
+      return {
+        'displayName': p.getString(_pendingNameKey) ?? '',
+        'username': username,
+        'email': p.getString(_pendingEmailKey) ?? '',
+      };
+    } catch (e) {
+      debugPrint('PrefsService.pendingProfile failed: $e');
+      return null;
+    }
+  }
+
+  static Future<void> clearPendingProfile() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      await p.remove(_pendingNameKey);
+      await p.remove(_pendingUsernameKey);
+      await p.remove(_pendingEmailKey);
+    } catch (e) {
+      debugPrint('PrefsService.clearPendingProfile failed: $e');
     }
   }
 }
