@@ -653,27 +653,52 @@ class AuthService extends ChangeNotifier {
   /// Creates the account and returns the new user's uid. Profile
   /// fields (display name / username) are applied by the caller via
   /// Firestore + [updateDisplayName] right after.
+  ///
+  /// Retry (Amazon-review hardening, Dec 2026): on devices
+  /// without Google Play Services (Fire tablets) the create call
+  /// can fail transiently with 'internal-error', and a network
+  /// blip surfaces as 'network-request-failed', even though an
+  /// immediate retry succeeds. Those two codes get ONE retry
+  /// after a short wait; every other code fails at once with its
+  /// friendly message, exactly as before.
   Future<String> signUp(String email, String password) async {
     _ensureReady();
-    final pw = password;
     try {
-      final cred = await _authSafe.createUserWithEmailAndPassword(
-        email: email.trim(),
-        password: pw,
-      );
-      _user = cred.user;
-      _explicitOut = false;
-      _authResolved = true;
-      _cancelFuse();
-      await _cacheEmail(email.trim());
-      await _saveStoredCredentials(email.trim(), pw);
-      await _markSession(cred.user!.uid);
-      await _clearRestoreMiss();
-      notifyListeners();
-      return cred.user!.uid;
+      return await _signUpOnce(email.trim(), password);
     } on FirebaseAuthException catch (e) {
-      throw Exception(_friendly(e));
+      if (e.code != 'internal-error' &&
+          e.code != 'network-request-failed') {
+        throw Exception(_friendly(e));
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 1500));
+      try {
+        return await _signUpOnce(email.trim(), password);
+      } on FirebaseAuthException catch (retryError) {
+        throw Exception(_friendly(retryError));
+      }
     }
+  }
+
+  /// One account-creation attempt: the Firebase create call plus
+  /// the session bookkeeping a success performs (cached email,
+  /// secure-vault credentials for the app-managed restore,
+  /// session marker). A [FirebaseAuthException] propagates raw
+  /// so [signUp] can judge its code and decide on a retry.
+  Future<String> _signUpOnce(String email, String password) async {
+    final cred = await _authSafe.createUserWithEmailAndPassword(
+      email: email,
+      password: password,
+    );
+    _user = cred.user;
+    _explicitOut = false;
+    _authResolved = true;
+    _cancelFuse();
+    await _cacheEmail(email);
+    await _saveStoredCredentials(email, password);
+    await _markSession(cred.user!.uid);
+    await _clearRestoreMiss();
+    notifyListeners();
+    return cred.user!.uid;
   }
 
   Future<void> signIn(String email, String password) async {
