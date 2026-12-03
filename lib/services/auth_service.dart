@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
+import 'package:dio/dio.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -661,23 +662,53 @@ class AuthService extends ChangeNotifier {
   /// immediate retry succeeds. Those two codes get ONE retry
   /// after a short wait; every other code fails at once with its
   /// friendly message, exactly as before.
+  ///
+  /// REST fallback (Amazon rejection #2, Dec 2026): the Amazon
+  /// reviewer's Fire-tablet recording shows the create call
+  /// itself failing with code 'unknown' — the plugin's sign-up
+  /// path runs an abuse/reCAPTCHA check through Google Play
+  /// Services, which Fire tablets do not have, so the account
+  /// is never created. When the failure code names that path
+  /// ('unknown' / 'captcha-check-failed', or a persistent
+  /// 'internal-error' after the retry), the account is created
+  /// through Firebase Auth's REST API instead — plain HTTPS,
+  /// no Google services on the device — via [_signUpViaRest].
+  /// Normal Android phones never take that path: the plugin
+  /// create runs first and succeeds there.
   Future<String> signUp(String email, String password) async {
     _ensureReady();
+    final trimmed = email.trim();
     try {
-      return await _signUpOnce(email.trim(), password);
+      return await _signUpOnce(trimmed, password);
     } on FirebaseAuthException catch (e) {
+      if (_isGmsDependentFailure(e.code)) {
+        return _signUpViaRest(trimmed, password);
+      }
       if (e.code != 'internal-error' &&
           e.code != 'network-request-failed') {
         throw Exception(_friendly(e));
       }
       await Future<void>.delayed(const Duration(milliseconds: 1500));
       try {
-        return await _signUpOnce(email.trim(), password);
+        return await _signUpOnce(trimmed, password);
       } on FirebaseAuthException catch (retryError) {
+        if (_isGmsDependentFailure(retryError.code) ||
+            retryError.code == 'internal-error') {
+          return _signUpViaRest(trimmed, password);
+        }
         throw Exception(_friendly(retryError));
       }
     }
   }
+
+  /// Failure codes that mean the plugin's sign-up was blocked by
+  /// its Google-Play-Services-dependent abuse check rather than
+  /// by anything about the email or password itself: 'unknown'
+  /// is what the Amazon reviewer's Fire-tablet recording shows
+  /// ("Something went wrong (unknown)"), and
+  /// 'captcha-check-failed' is the same check surfacing by name.
+  bool _isGmsDependentFailure(String code) =>
+      code == 'unknown' || code == 'captcha-check-failed';
 
   /// One account-creation attempt: the Firebase create call plus
   /// the session bookkeeping a success performs (cached email,
@@ -689,6 +720,15 @@ class AuthService extends ChangeNotifier {
       email: email,
       password: password,
     );
+    return _adoptSession(cred, email, password);
+  }
+
+  /// The session bookkeeping every successful sign-up / sign-in
+  /// performs (cached email, secure-vault credentials for the
+  /// app-managed restore, session marker), shared by the plugin
+  /// path and the REST fallback.
+  Future<String> _adoptSession(
+      UserCredential cred, String email, String password) async {
     _user = cred.user;
     _explicitOut = false;
     _authResolved = true;
@@ -699,6 +739,90 @@ class AuthService extends ChangeNotifier {
     await _clearRestoreMiss();
     notifyListeners();
     return cred.user!.uid;
+  }
+
+  /// Firebase Auth REST endpoints (Identity Toolkit). The API key
+  /// is the same frozen value as the FirebaseOptions in main.dart
+  /// — it identifies the project, it is not a secret, and it must
+  /// never be changed independently of main.dart.
+  static const String _identityToolkitBase =
+      'https://identitytoolkit.googleapis.com/v1';
+  /// The Android app restriction registered for that key in
+  /// the Google Cloud / Firebase console: requests without
+  /// these two headers are refused with a 403 (verified by a
+  /// live probe, Dec 2026). The cert value is the release
+  /// keystore's SHA-1 fingerprint — a public app identity,
+  /// not a secret.
+  static const String _restPackage = 'com.vibeshort.app';
+  static const String _restCertSha1 =
+      '618389DAED7A51D942A3582619338A5220D6E316';
+  static const String _restApiKey = 'AIzaSyDh2Hx5CP_XI80d3NCtjkf5lD1zi71Gpz8';
+
+  /// Creates the account through the Identity Toolkit REST API
+  /// (plain HTTPS — works on devices with no Google Play
+  /// Services, like Amazon Fire tablets), then establishes the
+  /// native session with the plugin sign-in so Firestore and the
+  /// rest of the app see a normal signed-in user. Sign-in runs
+  /// no reCAPTCHA/abuse check, so it works where the plugin's
+  /// sign-up create call cannot. Throws an [Exception] carrying
+  /// a friendly message on any failure.
+  Future<String> _signUpViaRest(String email, String password) async {
+    final dio = Dio(BaseOptions(
+      connectTimeout: const Duration(seconds: 15),
+      receiveTimeout: const Duration(seconds: 15),
+      validateStatus: (_) => true,
+    ));
+    final Response<dynamic> resp;
+    try {
+      resp = await dio.post<dynamic>(
+        '$_identityToolkitBase/accounts:signUp?key=$_restApiKey',
+        data: <String, Object>{
+          'email': email,
+          'password': password,
+          'returnSecureToken': true,
+        },
+        options: Options(
+          headers: <String, String>{
+            'X-Android-Package': _restPackage,
+            'X-Android-Cert': _restCertSha1,
+          },
+        ),
+      );
+    } on DioException {
+      throw Exception(
+          'No internet connection. Please check and try again.');
+    }
+    final data = resp.data;
+    if (data is Map && data['localId'] is String) {
+      // Account created. Sign in through the plugin to establish
+      // the native session.
+      try {
+        final cred = await _authSafe.signInWithEmailAndPassword(
+          email: email,
+          password: password,
+        );
+        return await _adoptSession(cred, email, password);
+      } catch (_) {
+        throw Exception('Your account was created. '
+            'Please log in with your email and password.');
+      }
+    }
+    final message = (data is Map && data['error'] is Map)
+        ? '${(data['error'] as Map)['message'] ?? ''}'
+        : '';
+    if (message.startsWith('EMAIL_EXISTS')) {
+      throw Exception('This email is already registered. Please log in.');
+    }
+    if (message.startsWith('WEAK_PASSWORD')) {
+      throw Exception('Password must be at least 6 characters.');
+    }
+    if (message.startsWith('INVALID_EMAIL')) {
+      throw Exception('Please enter a valid email address.');
+    }
+    if (message.startsWith('TOO_MANY_ATTEMPTS_TRY_LATER')) {
+      throw Exception('Too many attempts. Please try again later.');
+    }
+    throw Exception('Something went wrong. Please try again.');
   }
 
   Future<void> signIn(String email, String password) async {
