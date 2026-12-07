@@ -825,30 +825,148 @@ class AuthService extends ChangeNotifier {
     throw Exception('Something went wrong. Please try again.');
   }
 
+  /// Signs the user in and returns nothing (the caller navigates
+  /// on success). Session bookkeeping is the shared [_adoptSession].
+  ///
+  /// REST fallback (Amazon rejection #4, Dec 2026): on devices
+  /// without Google Play Services (Fire tablets) the plugin
+  /// sign-in call itself fails with 'unknown' — the same
+  /// Google-Play-Services-dependent check that broke sign-up
+  /// (see [signUp]). When the failure code names that path
+  /// ('unknown' / 'captcha-check-failed', or a persistent
+  /// 'internal-error' after the retry), the credentials are
+  /// verified through Firebase Auth's REST API instead — plain
+  /// HTTPS, no Google services on the device — via
+  /// [_signInViaRest]. Genuine credential errors
+  /// ('invalid-credential', 'user-not-found', 'user-disabled',
+  /// 'invalid-email', 'wrong-password') never take the REST
+  /// path: they fail at once with the friendly message.
+  /// Normal Android phones never take that path: the plugin
+  /// sign-in runs first and succeeds there.
   Future<void> signIn(String email, String password) async {
     _ensureReady();
-    final pw = password;
+    final trimmed = email.trim();
     try {
-      final cred = await _authSafe.signInWithEmailAndPassword(
-        email: email.trim(),
-        password: pw,
-      );
-      _user = cred.user;
-      _explicitOut = false;
-      _authResolved = true;
-      _cancelFuse();
-      await _cacheEmail(email.trim());
-      await _saveStoredCredentials(email.trim(), pw);
-      await _markSession(cred.user!.uid);
-      await _clearRestoreMiss();
-      notifyListeners();
+      await _signInOnce(trimmed, password);
+      return;
     } on FirebaseAuthException catch (e) {
-      throw Exception(_friendly(e));
+      if (_isGmsDependentFailure(e.code)) {
+        await _signInViaRest(trimmed, password);
+        return;
+      }
+      if (e.code != 'internal-error' &&
+          e.code != 'network-request-failed') {
+        throw Exception(_friendly(e));
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 1500));
+      try {
+        await _signInOnce(trimmed, password);
+        return;
+      } on FirebaseAuthException catch (retryError) {
+        if (_isGmsDependentFailure(retryError.code) ||
+            retryError.code == 'internal-error') {
+          await _signInViaRest(trimmed, password);
+          return;
+        }
+        throw Exception(_friendly(retryError));
+      }
     }
+  }
+
+  /// One sign-in attempt: the Firebase sign-in call plus the
+  /// session bookkeeping a success performs ([_adoptSession]).
+  /// A [FirebaseAuthException] propagates raw so [signIn] can
+  /// judge its code and decide on a retry.
+  Future<void> _signInOnce(String email, String password) async {
+    final cred = await _authSafe.signInWithEmailAndPassword(
+      email: email,
+      password: password,
+    );
+    await _adoptSession(cred, email, password);
+  }
+
+  /// Verifies the credentials through the Identity Toolkit REST
+  /// API (plain HTTPS — works on devices with no Google Play
+  /// Services, like Amazon Fire tablets), then establishes the
+  /// native session with the plugin sign-in so Firestore and the
+  /// rest of the app see a normal signed-in user. Throws an
+  /// [Exception] carrying a friendly message on any failure.
+  ///
+  /// CRITICAL (Amazon round 5): if the plugin sign-in fails
+  /// after the REST check succeeded, this method MUST throw —
+  /// it must never return normally. The login screen navigates
+  /// to MainShell unconditionally after [signIn] returns, so a
+  /// silent success with no native session would land the user
+  /// in a broken feed ("Connection problem") instead of on the
+  /// login screen with an honest error.
+  Future<void> _signInViaRest(String email, String password) async {
+    final dio = Dio(BaseOptions(
+      connectTimeout: const Duration(seconds: 15),
+      receiveTimeout: const Duration(seconds: 15),
+      validateStatus: (_) => true,
+    ));
+    final Response<dynamic> resp;
+    try {
+      resp = await dio.post<dynamic>(
+        '$_identityToolkitBase/accounts:signInWithPassword?key=$_restApiKey',
+        data: <String, Object>{
+          'email': email,
+          'password': password,
+          'returnSecureToken': true,
+        },
+        options: Options(
+          headers: <String, String>{
+            'X-Android-Package': _restPackage,
+            'X-Android-Cert': _restCertSha1,
+          },
+        ),
+      );
+    } on DioException {
+      throw Exception(
+          'No internet connection. Please check and try again.');
+    }
+    final data = resp.data;
+    if (data is Map && data['localId'] is String) {
+      // Credentials verified. Sign in through the plugin to
+      // establish the native session — without it Firestore
+      // and the rest of the app cannot work.
+      try {
+        final cred = await _authSafe.signInWithEmailAndPassword(
+          email: email,
+          password: password,
+        );
+        await _adoptSession(cred, email, password);
+        return;
+      } catch (_) {
+        throw Exception('Your credentials are correct, but this '
+            'device could not sign you in. Please try again.');
+      }
+    }
+    final message = (data is Map && data['error'] is Map)
+        ? '${(data['error'] as Map)['message'] ?? ''}'
+        : '';
+    if (message.startsWith('INVALID_LOGIN_CREDENTIALS') ||
+        message.startsWith('INVALID_PASSWORD') ||
+        message.startsWith('EMAIL_NOT_FOUND')) {
+      throw Exception('Email or password is incorrect.');
+    }
+    if (message.startsWith('USER_DISABLED')) {
+      throw Exception('This account has been disabled.');
+    }
+    if (message.startsWith('TOO_MANY_ATTEMPTS_TRY_LATER')) {
+      throw Exception('Too many attempts. Please try again later.');
+    }
+    throw Exception('Something went wrong. Please try again.');
   }
 
   /// Sends a Firebase password-reset email. Friendly English
   /// errors only — never a raw FirebaseAuthException message.
+  ///
+  /// REST fallback (Amazon round 5, Dec 2026): on devices
+  /// without Google Play Services the plugin call can fail
+  /// with 'unknown' like sign-in/sign-up did, so a
+  /// Google-Play-Services-dependent failure goes through the
+  /// Identity Toolkit REST API instead (plain HTTPS).
   Future<void> sendPasswordReset(String email) async {
     _ensureReady();
     final trimmed = email.trim();
@@ -858,6 +976,10 @@ class AuthService extends ChangeNotifier {
     try {
       await _authSafe.sendPasswordResetEmail(email: trimmed);
     } on FirebaseAuthException catch (e) {
+      if (_isGmsDependentFailure(e.code)) {
+        await _sendPasswordResetViaRest(trimmed);
+        return;
+      }
       switch (e.code) {
         case 'user-not-found':
           throw Exception('No account exists for this email.');
@@ -871,6 +993,54 @@ class AuthService extends ChangeNotifier {
               'Could not send the reset link. Please try again.');
       }
     }
+  }
+
+  /// Sends the password-reset email through the Identity Toolkit
+  /// REST API (plain HTTPS — works on devices with no Google
+  /// Play Services, like Amazon Fire tablets). Throws an
+  /// [Exception] carrying a friendly message on any failure.
+  Future<void> _sendPasswordResetViaRest(String email) async {
+    final dio = Dio(BaseOptions(
+      connectTimeout: const Duration(seconds: 15),
+      receiveTimeout: const Duration(seconds: 15),
+      validateStatus: (_) => true,
+    ));
+    final Response<dynamic> resp;
+    try {
+      resp = await dio.post<dynamic>(
+        '$_identityToolkitBase/accounts:sendOobCode?key=$_restApiKey',
+        data: <String, Object>{
+          'requestType': 'PASSWORD_RESET',
+          'email': email,
+        },
+        options: Options(
+          headers: <String, String>{
+            'X-Android-Package': _restPackage,
+            'X-Android-Cert': _restCertSha1,
+          },
+        ),
+      );
+    } on DioException {
+      throw Exception(
+          'No internet connection. Please check and try again.');
+    }
+    final data = resp.data;
+    if (data is Map && data['email'] is String) {
+      return;
+    }
+    final message = (data is Map && data['error'] is Map)
+        ? '${(data['error'] as Map)['message'] ?? ''}'
+        : '';
+    if (message.startsWith('EMAIL_NOT_FOUND')) {
+      throw Exception('No account exists for this email.');
+    }
+    if (message.startsWith('INVALID_EMAIL')) {
+      throw Exception('Please enter a valid email address.');
+    }
+    if (message.startsWith('TOO_MANY_ATTEMPTS_TRY_LATER')) {
+      throw Exception('Too many attempts. Please try again later.');
+    }
+    throw Exception('Could not send the reset link. Please try again.');
   }
 
   Future<void> updateDisplayName(String name) async {
