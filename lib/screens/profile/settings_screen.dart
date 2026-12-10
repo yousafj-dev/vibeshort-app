@@ -174,7 +174,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         backgroundColor: AppTheme.card,
         title: const Text('Delete your account?'),
         content: const Text(
-            'Your profile, your videos, your watch history and your login will be deleted. This cannot be undone.'),
+            'Your profile, videos, comments, likes, follows, wallet and chat records will be deleted. This cannot be undone.'),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(false),

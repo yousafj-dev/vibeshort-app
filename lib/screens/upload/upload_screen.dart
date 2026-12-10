@@ -97,6 +97,12 @@ class _UploadScreenState extends State<UploadScreen> {
               textAlign: TextAlign.center,
               style: TextStyle(color: AppTheme.muted),
             ),
+            const SizedBox(height: 12),
+            Text(
+              'Only upload videos you own or have the right to share.',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: AppTheme.muted, fontSize: 13),
+            ),
             const SizedBox(height: 28),
             ElevatedButton.icon(
               onPressed: _openRecorder,

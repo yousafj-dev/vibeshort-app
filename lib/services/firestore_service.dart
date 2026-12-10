@@ -396,22 +396,39 @@ class FirestoreService {
   /// Toggle like for the current user. Returns the new liked state.
   /// A fresh like (not an unlike) also drops a notification in the
   /// video owner's Inbox.
+  ///
+  /// Transactional (audit, 10 Dec 2026): the likedBy list and the
+  /// likes counter are read and updated inside one transaction, so
+  /// a rapid double-tap can no longer double-increment the counter
+  /// — the second tap sees the first tap's write and unlikes.
   Future<bool> toggleLike(VibeVideo video) async {
     final myUid = AuthService.instance.uid;
     if (myUid == null) throw Exception('Please log in first.');
     final ref = _videos.doc(video.id);
-    final liked = video.likedByMe(myUid);
     try {
-      if (liked) {
-        await ref.update({
-          'likes': FieldValue.increment(-1),
-          'likedBy': FieldValue.arrayRemove([myUid]),
-        });
-      } else {
-        await ref.update({
-          'likes': FieldValue.increment(1),
-          'likedBy': FieldValue.arrayUnion([myUid]),
-        });
+      final likedNow = await _dbSafe.runTransaction<bool>((tx) async {
+        final snap = await tx.get(ref);
+        if (!snap.exists) throw Exception('Video not found.');
+        final data = snap.data() as Map<String, dynamic>? ?? {};
+        final likedBy = ((data['likedBy'] ?? []) as List)
+            .map((e) => e.toString())
+            .toList();
+        final likes = (data['likes'] ?? 0) as num;
+        final alreadyLiked = likedBy.contains(myUid);
+        if (alreadyLiked) {
+          tx.update(ref, {
+            'likes': likes.toInt() > 0 ? likes.toInt() - 1 : 0,
+            'likedBy': FieldValue.arrayRemove([myUid]),
+          });
+        } else {
+          tx.update(ref, {
+            'likes': likes.toInt() + 1,
+            'likedBy': FieldValue.arrayUnion([myUid]),
+          });
+        }
+        return !alreadyLiked;
+      });
+      if (likedNow) {
         await createNotification(
           recipientId: video.uid,
           type: 'like',
@@ -419,7 +436,7 @@ class FirestoreService {
           videoThumb: video.thumbUrl.isEmpty ? null : video.thumbUrl,
         );
       }
-      return !liked;
+      return likedNow;
     } catch (e) {
       debugPrint('toggleLike failed: $e');
       rethrow;
@@ -440,6 +457,14 @@ class FirestoreService {
     }
   }
 
+  /// Client-side duplicate guard for comments (audit, 10 Dec
+  /// 2026): the last posted comment (video + exact text + time).
+  /// An identical comment within 10 seconds is ignored — a
+  /// double-tap on Send must not post the same comment twice.
+  static String _lastCommentVideoId = '';
+  static String _lastCommentText = '';
+  static DateTime _lastCommentAt = DateTime(2000);
+
   Future<void> addComment({
     required VibeVideo video,
     required String text,
@@ -449,6 +474,11 @@ class FirestoreService {
     if (myUid == null) throw Exception('Please log in first to comment.');
     final trimmed = text.trim();
     if (trimmed.isEmpty) throw Exception('Write something first.');
+    if (_lastCommentVideoId == video.id &&
+        _lastCommentText == trimmed &&
+        DateTime.now().difference(_lastCommentAt).inSeconds < 10) {
+      return;
+    }
     // Prefer the profile username so comments match the profile.
     var name = auth.displayName;
     final profile = await getUserProfile(myUid);
@@ -462,6 +492,11 @@ class FirestoreService {
           text: trimmed,
           createdAt: DateTime.now(),
         ).toMap());
+    // Record the post for the duplicate guard above — only after
+    // the write succeeded, so a failed post can be retried.
+    _lastCommentVideoId = video.id;
+    _lastCommentText = trimmed;
+    _lastCommentAt = DateTime.now();
     await _videos.doc(video.id).update({
       'commentCount': FieldValue.increment(1),
     });
@@ -2217,11 +2252,25 @@ class FirestoreService {
   }
 
   /// Deletes the signed-in user's Firestore data ahead of the
-  /// Auth user deletion (Settings → Delete account): their
-  /// videos (with their comment threads), watch history,
-  /// following list and the profile doc itself. NOTE: the video
-  /// FILES stay in Cloudinary — the unsigned upload preset
-  /// cannot delete files, so only the app-side records go.
+  /// Auth user deletion (Settings → Delete account). Matches
+  /// what the live privacy policy §6 promises: profile, videos,
+  /// comments, likes, follows and wallet records are removed
+  /// from the app's database. NOTE: the video FILES stay in
+  /// Cloudinary — the unsigned upload preset cannot delete
+  /// files, so only the app-side records go (the policy says
+  /// the same: after deletion the media is no longer linked to
+  /// the account or shown anywhere in the app).
+  ///
+  /// Covered here, beyond the profile/videos/history/following
+  /// the old version removed: wallet doc + coin ledger +
+  /// withdrawal requests + referrals (both sides), my likes on
+  /// OTHER users' videos (uid removed from their likedBy arrays
+  /// and their likes counts decremented), followers (other
+  /// users' following docs pointing at me), comments I posted
+  /// on others' videos (with their commentCount decremented),
+  /// friend requests in both directions, chats + their
+  /// messages, profile visits in both directions, reports I
+  /// filed, notifications addressed to me, and my block list.
   Future<void> deleteMyAccountData() async {
     final uid = AuthService.instance.uid;
     if (uid == null) throw Exception('Please log in first.');
@@ -2248,6 +2297,98 @@ class FirestoreService {
       await deleteAll(comments);
     }
     await deleteAll(myVideos);
+
+    // My likes on OTHER users' videos (my own videos are gone
+    // above): pull my uid out of their likedBy arrays and drop
+    // their likes counts by one each.
+    final likedVideos =
+        await _videos.where('likedBy', arrayContains: uid).get();
+    for (final v in likedVideos.docs) {
+      await _videos.doc(v.id).update({
+        'likes': FieldValue.increment(-1),
+        'likedBy': FieldValue.arrayRemove([uid]),
+      });
+    }
+
+    // Comments I posted on others' videos (comments on my own
+    // videos went with the video docs above). Each delete also
+    // decrements that video's commentCount.
+    final myComments = await db
+        .collectionGroup('comments')
+        .where('uid', isEqualTo: uid)
+        .get();
+    var commentBatch = db.batch();
+    var commentN = 0;
+    for (final c in myComments.docs) {
+      commentBatch.delete(c.reference);
+      final videoRef = c.reference.parent.parent;
+      if (videoRef != null) {
+        commentBatch.update(
+            videoRef, {'commentCount': FieldValue.increment(-1)});
+      }
+      if (++commentN % 200 == 0) {
+        await commentBatch.commit();
+        commentBatch = db.batch();
+      }
+    }
+    if (commentN % 200 != 0 || commentN == 0) {
+      await commentBatch.commit();
+    }
+
+    // Wallet: wallet doc, coin ledger, withdrawal requests,
+    // referrals where I am the referrer or the referred user.
+    await _wallets.doc(uid).delete();
+    await deleteAll(
+        await _transactions.where('user_id', isEqualTo: uid).get());
+    await deleteAll(await _withdrawalRequests
+        .where('user_id', isEqualTo: uid)
+        .get());
+    await deleteAll(
+        await _referrals.where('referrer_id', isEqualTo: uid).get());
+    await deleteAll(await _referrals
+        .where('referred_user_id', isEqualTo: uid)
+        .get());
+
+    // Followers: other users' following docs pointing at me.
+    await deleteAll(await db
+        .collectionGroup('following')
+        .where('targetUid', isEqualTo: uid)
+        .get());
+
+    // Friend requests, both directions.
+    await deleteAll(
+        await _friendRequests.where('fromUid', isEqualTo: uid).get());
+    await deleteAll(
+        await _friendRequests.where('toUid', isEqualTo: uid).get());
+
+    // Chats I am in, plus their messages.
+    final myChats =
+        await _chats.where('participants', arrayContains: uid).get();
+    for (final c in myChats.docs) {
+      await deleteAll(
+          await _chats.doc(c.id).collection('messages').get());
+    }
+    await deleteAll(myChats);
+
+    // Profile visits, both directions (I visited them / they
+    // visited me).
+    await deleteAll(
+        await _profileVisits.where('visitorUid', isEqualTo: uid).get());
+    await deleteAll(
+        await _profileVisits.where('profileUid', isEqualTo: uid).get());
+
+    // Reports I filed.
+    await deleteAll(
+        await _reports.where('reporter_id', isEqualTo: uid).get());
+
+    // Notifications addressed to me.
+    await deleteAll(
+        await _notifications.where('recipientId', isEqualTo: uid).get());
+
+    // My block list (blocks I created).
+    await deleteAll(
+        await _blocks.where('blocker_id', isEqualTo: uid).get());
+
     // Subcollections of my profile doc + the doc itself.
     await deleteAll(await _historyCol(uid).get());
     await deleteAll(await _followingCol(uid).get());
@@ -2292,14 +2433,16 @@ class FirestoreService {
   /// [otherUid] in either direction, or null when there is none.
   /// Each query filters on ONE field only (this project has no
   /// composite indexes) — the other side is filtered
-  /// client-side.
+  /// client-side. Both queries only return docs the caller is a
+  /// party to (fromUid == me or toUid == me), so they pass the
+  /// firestore.rules read check on vibeshort_friend_requests.
   Future<QueryDocumentSnapshot?> _latestRequestBetween(
       String myUid, String otherUid) async {
     final sent = await _friendRequests
         .where('fromUid', isEqualTo: myUid)
         .get();
     final received = await _friendRequests
-        .where('fromUid', isEqualTo: otherUid)
+        .where('toUid', isEqualTo: myUid)
         .get();
     QueryDocumentSnapshot? latest;
     DateTime latestAt = DateTime(2000);
@@ -2491,8 +2634,17 @@ class FirestoreService {
   }) async {
     final myUid = AuthService.instance.uid;
     if (myUid == null) throw Exception('Please log in first.');
+    // The caller-supplied chat id must be the deterministic id
+    // for this pair — a forged or mistyped id must never write
+    // into someone else's chat (audit, 10 Dec 2026).
+    if (chatId != chatIdFor(myUid, otherUid)) {
+      throw Exception('Invalid chat.');
+    }
     if (type == 'text' && text.trim().isEmpty) {
       throw Exception('Write something first.');
+    }
+    if (type == 'text' && text.trim().length > 1000) {
+      throw Exception('Message is too long (max 1000 characters).');
     }
     if (type == 'photo' && photoUrl.isEmpty) {
       throw Exception('Photo upload failed. Please try again.');

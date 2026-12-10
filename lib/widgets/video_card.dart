@@ -88,6 +88,7 @@ class _VideoCardState extends State<VideoCard>
   VideoPlayerController? _ctrl;
   bool _ready = false;
   bool _failed = false;
+  bool _retrying = false;
   bool _showPlayIcon = false;
 
   /// Active playback blockers — see the [VideoCard] doc.
@@ -237,6 +238,24 @@ class _VideoCardState extends State<VideoCard>
       debugPrint('VideoCard init failed: $e');
       if (mounted) setState(() => _failed = true);
     }
+  }
+
+  /// Retry after a failed load (audit, 10 Dec 2026): dispose the
+  /// dead controller and initialise a fresh one. A tap on the
+  /// video itself only toggles play/pause, so without this the
+  /// failed state was a dead end.
+  Future<void> _retryPlayer() async {
+    if (_retrying) return;
+    setState(() {
+      _retrying = true;
+      _failed = false;
+    });
+    _ctrl?.removeListener(_onPlaybackTick);
+    await _ctrl?.dispose();
+    _ctrl = null;
+    _ready = false;
+    await _initPlayer();
+    if (mounted) setState(() => _retrying = false);
   }
 
   @override
@@ -772,6 +791,20 @@ class _VideoCardState extends State<VideoCard>
                         SizedBox(height: 8),
                         Text('Could not play this video',
                             style: TextStyle(color: AppTheme.muted)),
+                        const SizedBox(height: 14),
+                        ElevatedButton.icon(
+                          onPressed: _retrying ? null : _retryPlayer,
+                          icon: _retrying
+                              ? const SizedBox(
+                                  width: 18,
+                                  height: 18,
+                                  child: CircularProgressIndicator(
+                                      strokeWidth: 2, color: Colors.white),
+                                )
+                              : const Icon(Icons.refresh, size: 20),
+                          label: Text(
+                              _retrying ? 'Retrying…' : 'Retry'),
+                        ),
                       ],
                     ),
                   )

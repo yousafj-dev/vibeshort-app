@@ -5,7 +5,9 @@ import 'package:vibeshort/services/firestore_service.dart';
 
 /// Report flow (Phase 4, blueprint Section 9): pick a reason,
 /// submit → a `vibeshort_reports` doc the Admin panel reviews.
-/// Used for both videos and user profiles.
+/// Used for videos, comments and user profiles. Comments reuse
+/// the video reason list (audit, 10 Dec 2026) — the same
+/// content reasons apply; only user profiles get the user list.
 Future<void> showReportSheet(
   BuildContext context, {
   required String targetType,
@@ -14,7 +16,7 @@ Future<void> showReportSheet(
   required String targetLabel,
 }) async {
   final reasons =
-      targetType == 'video' ? ReportReasons.video : ReportReasons.user;
+      targetType == 'user' ? ReportReasons.user : ReportReasons.video;
   var selected = reasons.first;
   var submitting = false;
 

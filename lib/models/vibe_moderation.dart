@@ -44,7 +44,7 @@ class VibeReport {
   final String id;
   final String reporterId;
 
-  /// 'video' | 'user'
+  /// 'video' | 'user' | 'comment'
   final String targetType;
   final String targetId;
 
@@ -76,7 +76,16 @@ class VibeReport {
 
   bool get isOpen => status == statusOpen;
 
-  String get targetLabel => targetType == 'video' ? 'Video' : 'User';
+  String get targetLabel {
+    switch (targetType) {
+      case 'video':
+        return 'Video';
+      case 'comment':
+        return 'Comment';
+      default:
+        return 'User';
+    }
+  }
 
   factory VibeReport.fromDoc(DocumentSnapshot doc) {
     final d = doc.data() as Map<String, dynamic>? ?? {};

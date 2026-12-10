@@ -3,6 +3,7 @@ import 'package:vibeshort/core/theme/app_theme.dart';
 import 'package:vibeshort/models/vibe_video.dart';
 import 'package:vibeshort/services/auth_service.dart';
 import 'package:vibeshort/services/firestore_service.dart';
+import 'package:vibeshort/widgets/report_sheet.dart';
 
 /// Comments bottom sheet: live list + add-comment box.
 class CommentsSheet extends StatefulWidget {
@@ -126,6 +127,44 @@ class _CommentsSheetState extends State<CommentsSheet> {
                               ],
                             ),
                           ),
+                          // Report another user's comment (audit,
+                          // 10 Dec 2026): reason picker reuses the
+                          // video-report reasons; the report lands
+                          // in vibeshort_reports with targetType
+                          // 'comment' and targetId
+                          // 'videoId/commentId' so the admin can
+                          // find the comment to remove it.
+                          if (c.uid != AuthService.instance.uid)
+                            PopupMenuButton<String>(
+                              icon: Icon(Icons.more_vert,
+                                  color: AppTheme.muted, size: 20),
+                              color: AppTheme.card,
+                              padding: EdgeInsets.zero,
+                              onSelected: (_) {
+                                showReportSheet(
+                                  context,
+                                  targetType: 'comment',
+                                  targetId: '${widget.video.id}/${c.id}',
+                                  targetOwnerId: c.uid,
+                                  targetLabel: 'comment',
+                                );
+                              },
+                              itemBuilder: (_) => [
+                                PopupMenuItem<String>(
+                                  value: 'report',
+                                  child: Row(
+                                    children: [
+                                      Icon(Icons.flag_outlined,
+                                          color: AppTheme.text, size: 18),
+                                      const SizedBox(width: 10),
+                                      Text('Report comment',
+                                          style: TextStyle(
+                                              color: AppTheme.text)),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
                         ],
                       ),
                     );

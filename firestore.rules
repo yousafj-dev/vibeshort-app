@@ -1,0 +1,488 @@
+rules_version = '2';
+
+// VibeShort Firestore security rules — package com.vibeshort.app
+// Firebase project: quizistan-academy. Collections are prefixed vibeshort_.
+//
+// Field names below match lib/services/firestore_service.dart EXACTLY:
+//   videos/comments use `uid` (NOT authorId); wallets/transactions/
+//   withdrawals/referrals use snake_case (`user_id`, `referrer_id`,
+//   `referred_user_id`, `qualification_status`); chats use
+//   `participants` + `senderId`; notifications use `recipientId`/
+//   `actorId`; reports use `reporter_id` / `target_id` / `status`
+//   ('open' | 'resolved' | 'dismissed'); withdrawals use status
+//   'pending_review' | 'paid' | 'rejected'.
+//
+// DEPLOY: these rules are NOT live until published in the Firebase
+// Console (Firestore Database -> Rules tab -> paste -> Publish).
+// Until then the database keeps whatever rules are currently live.
+//
+// Known limits (see worker report, do NOT "fix" by weakening rules):
+//  * The DM-after-accept gate is client-side only; rules cannot
+//    verify an accepted friend request exists (request docs have
+//    random ids). A malicious client could create a chat doc and
+//    message without acceptance. Needs a Cloud Function to close.
+//  * Wallet cached_* balances cannot be verified by rules; the
+//    ledger (vibeshort_transactions) is the source of truth and
+//    the app derives balances from it. Cache writes are display-only.
+//  * vibeshort_users is readable by any signed-in user (referral-code
+//    lookup, profile screens and the admin panel require it), so the
+//    email field on profile docs is visible to any signed-in user.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------- helpers ----------
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return request.auth != null
+        && exists(/databases/$(database)/documents/vibeshort_users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/vibeshort_users/$(request.auth.uid)).data.role == 'admin';
+    }
+
+    function isOwner(docData, field) {
+      return request.auth != null
+        && docData.get(field, '') == request.auth.uid;
+    }
+
+    // A chat doc id must be exactly the two participant uids joined
+    // with '_' (the app always sorts them first via chatIdFor()).
+    // Rules cannot sort, so either order is accepted — but the id can
+    // never name a pair the caller is not part of, which closes the
+    // chatId validation gap: nobody can write into another pair's chat.
+    function isValidChatId(chatId, participants) {
+      return participants.size() == 2
+        && participants[0] != participants[1]
+        && (chatId == participants[0] + '_' + participants[1]
+          || chatId == participants[1] + '_' + participants[0]);
+    }
+
+    function isChatParticipant(chatId) {
+      let p = /databases/$(database)/documents/vibeshort_chats/$(chatId);
+      return request.auth != null
+        && exists(p)
+        && request.auth.uid in get(p).data.get('participants', []);
+    }
+
+    // A like toggle touches ONLY likes + likedBy, moves the counter
+    // by exactly 1, and adds/removes exactly the caller's own uid.
+    function isLikeToggle() {
+      let keys = request.resource.data.diff(resource.data).affectedKeys();
+      let oldLikedBy = resource.data.get('likedBy', []);
+      let newLikedBy = request.resource.data.get('likedBy', []);
+      return keys.hasOnly(['likes', 'likedBy'])
+        && (request.resource.data.get('likes', 0) == resource.data.get('likes', 0) + 1
+          || request.resource.data.get('likes', 0) == resource.data.get('likes', 0) - 1)
+        && ((newLikedBy.hasAll(oldLikedBy)
+              && newLikedBy.size() == oldLikedBy.size() + 1
+              && request.auth.uid in newLikedBy)
+          || (oldLikedBy.hasAll(newLikedBy)
+              && oldLikedBy.size() == newLikedBy.size() + 1
+              && !(request.auth.uid in newLikedBy)));
+    }
+
+    // Notification targets must be real: like/comment go to the video
+    // owner, new_video comes from the video owner to one of their
+    // followers, follow requires the actor to actually follow the
+    // recipient. (A forged notification for an action that never
+    // happened — e.g. a 'like' without liking — cannot be ruled out:
+    // the like write and the notification write are separate calls.)
+    function isValidNotificationTarget() {
+      let d = request.resource.data;
+      let type = d.get('type', '');
+      let recipientId = d.get('recipientId', '');
+      let videoId = d.get('videoId', '');
+      let followPath = /databases/$(database)/documents/vibeshort_users/$(request.auth.uid)/following/$(recipientId);
+      let videoPath = /databases/$(database)/documents/vibeshort_videos/$(videoId);
+      let followerPath = /databases/$(database)/documents/vibeshort_users/$(recipientId)/following/$(request.auth.uid);
+      return type == 'follow' ? exists(followPath)
+        : videoId == '' ? false
+        : !exists(videoPath) ? false
+        : type == 'new_video'
+          ? get(videoPath).data.get('uid', '') == request.auth.uid && exists(followerPath)
+          : get(videoPath).data.get('uid', '') == recipientId;
+    }
+
+    // ---------- vibeshort_users (+ following / history subcollections) ----------
+
+    match /vibeshort_users/{userId} {
+      // Public profiles: any signed-in user may read (profile screens,
+      // referral-code lookup, admin panel, isAdmin() checks).
+      allow read: if isSignedIn();
+      // Signup creates the doc with role 'user'; the Wallet ensure step
+      // may also merge-create a bare doc holding only referralCode.
+      // Either way the role may never be created as 'admin'.
+      allow create: if request.auth.uid == userId
+        && request.resource.data.get('role', 'user') == 'user';
+      // Owner edits profile/settings fields but can never touch role or
+      // suspension fields. Admins may only flip suspension fields
+      // (suspendUser / restoreUser) — never the role.
+      allow update: if (request.auth.uid == userId
+          && !request.resource.data.diff(resource.data).affectedKeys()
+              .hasAny(['role', 'status', 'suspensionReason', 'suspendedBy',
+                       'suspendedAt', 'restoredBy', 'restoredAt']))
+        || (isAdmin()
+          && request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['status', 'suspensionReason', 'suspendedBy',
+                        'suspendedAt', 'restoredBy', 'restoredAt']));
+      // Account deletion (deleteMyAccountData) removes the owner's doc.
+      allow delete: if request.auth.uid == userId;
+
+      // vibeshort_users/{uid}/following/{targetUid} — doc id = targetUid.
+      // Read by any signed-in user (following/followers lists, privacy
+      // caches, collectionGroup('following') queries).
+      match /following/{targetUid} {
+        allow read: if isSignedIn();
+        allow create: if request.auth.uid == userId
+          && request.resource.data.get('targetUid', '') == targetUid;
+        allow update: if false;
+        allow delete: if request.auth.uid == userId;
+      }
+
+      // vibeshort_users/{uid}/history/{videoId} — private watch history.
+      match /history/{videoId} {
+        allow read, write: if request.auth.uid == userId;
+      }
+    }
+
+    // ---------- vibeshort_videos + comments subcollection ----------
+
+    match /vibeshort_videos/{videoId} {
+      allow read: if isSignedIn();
+      // Create only as yourself, as a fresh active video with zero counts.
+      allow create: if request.auth.uid == request.resource.data.get('uid', '')
+        && request.resource.data.get('moderationStatus', '') == 'active'
+        && request.resource.data.get('likes', -1) == 0
+        && request.resource.data.get('views', -1) == 0
+        && request.resource.data.get('commentCount', -1) == 0;
+      // Owner: caption/hashtags/pin only. Admin: moderationStatus ->
+      // 'removed' only. Anyone signed in: a like toggle, a +1 view, or
+      // a +1 commentCount — nothing else may change on a video doc.
+      allow update: if (resource.data.get('uid', '') == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['caption', 'hashtags', 'pinned', 'pinnedAt']))
+        || (isAdmin()
+          && request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['moderationStatus'])
+          && request.resource.data.get('moderationStatus', '') == 'removed')
+        || isLikeToggle()
+        || (request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['views'])
+          && request.resource.data.get('views', 0) == resource.data.get('views', 0) + 1)
+        || (request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['commentCount'])
+          && request.resource.data.get('commentCount', 0) == resource.data.get('commentCount', 0) + 1);
+      // Owner deletes own video; admin hard-deletes (admin panel).
+      allow delete: if resource.data.get('uid', '') == request.auth.uid
+        || isAdmin();
+
+      // vibeshort_videos/{videoId}/comments/{commentId} — comment
+      // author field is `uid` (see VibeComment.toMap).
+      match /comments/{commentId} {
+        // Also covers the admin panel's collectionGroup('comments').
+        allow read: if isSignedIn();
+        allow create: if request.auth.uid == request.resource.data.get('uid', '');
+        allow update: if false;
+        // Comment author, video owner, or admin. The video-owner
+        // branch also covers deleteOwnVideo / deleteMyAccountData,
+        // which delete a video's comments in a batch first.
+        allow delete: if request.auth.uid == resource.data.get('uid', '')
+          || isAdmin()
+          || (exists(/databases/$(database)/documents/vibeshort_videos/$(videoId))
+            && get(/databases/$(database)/documents/vibeshort_videos/$(videoId)).data.get('uid', '') == request.auth.uid);
+      }
+    }
+
+    // ---------- vibeshort_wallets ----------
+
+    match /vibeshort_wallets/{uid} {
+      allow read: if request.auth.uid == uid || isAdmin();
+      allow create: if request.auth.uid == uid
+        && request.resource.data.get('user_id', '') == uid;
+      // Owner (withdrawal / coin-credit cache refresh) or admin
+      // (approve/reject cache refresh). user_id must never change.
+      // NOTE: cached_* amounts cannot be verified against the ledger
+      // by rules — the ledger is the source of truth; the cache is
+      // display-only. A cross-user cache refresh (referral
+      // qualification refreshing the INVITER's wallet) is denied by
+      // this rule and fails silently in the app (best-effort); the
+      // inviter's cache refreshes on their next own credit/withdrawal.
+      allow update: if (request.auth.uid == uid || isAdmin())
+        && request.resource.data.get('user_id', '') == resource.data.get('user_id', '');
+      allow delete: if false;
+    }
+
+    // ---------- vibeshort_transactions (the ledger) ----------
+
+    match /vibeshort_transactions/{txId} {
+      // NOTE: `resource == null` must come first — the app reads
+      // ledger docs that may not exist yet (tx.get() on the
+      // deterministic checkin/watch/refinv/refwel ids inside
+      // transactions). A missing doc holds no data, so allowing
+      // its read leaks nothing.
+      allow read: if resource == null
+        || isOwner(resource.data, 'user_id') || isAdmin();
+      // Owner's own entries: withdrawal hold ('pending', negative
+      // amount) or coin credits ('available', positive amount).
+      // Plus the ONE cross-user write the app performs: the referral
+      // inviter's +100 credit, created by the REFERRED user inside
+      // the qualification transaction. It is tied to the referral doc
+      // (doc id refinv_{referralId}, reference == referralId) whose
+      // referrer_id must be the credited user and whose
+      // referred_user_id must be the caller.
+      allow create: if (isOwner(request.resource.data, 'user_id')
+          && request.resource.data.get('status', '') in ['pending', 'available']
+          && request.resource.data.get('type', '') in ['withdrawal', 'daily_checkin',
+              'watch_reward', 'referral_inviter', 'referral_welcome']
+          && (request.resource.data.get('amount', 0) is number)
+          && (request.resource.data.get('type', '') == 'withdrawal'
+            ? request.resource.data.get('amount', 0) < 0
+            : request.resource.data.get('amount', 0) > 0))
+        || (request.resource.data.get('type', '') == 'referral_inviter'
+          && request.resource.data.get('status', '') == 'available'
+          && txId == 'refinv_' + request.resource.data.get('reference', '')
+          && exists(/databases/$(database)/documents/vibeshort_referrals/$(request.resource.data.get('reference', '')))
+          && get(/databases/$(database)/documents/vibeshort_referrals/$(request.resource.data.get('reference', ''))).data.get('referrer_id', '') == request.resource.data.get('user_id', '')
+          && get(/databases/$(database)/documents/vibeshort_referrals/$(request.resource.data.get('reference', ''))).data.get('referred_user_id', '') == request.auth.uid);
+      // Admin only: flip a pending withdrawal hold to paid/rejected.
+      allow update: if isAdmin()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
+        && resource.data.get('status', '') == 'pending'
+        && request.resource.data.get('status', '') in ['paid', 'rejected'];
+      // Ledger entries are never deleted.
+      allow delete: if false;
+    }
+
+    // ---------- vibeshort_withdrawal_requests ----------
+
+    match /vibeshort_withdrawal_requests/{requestId} {
+      allow read: if isOwner(resource.data, 'user_id') || isAdmin();
+      // Owner submits with status 'pending_review' only.
+      allow create: if isOwner(request.resource.data, 'user_id')
+        && request.resource.data.get('status', '') == 'pending_review'
+        && (request.resource.data.get('amount', 0) is number)
+        && request.resource.data.get('amount', 0) > 0
+        && request.resource.data.get('idempotency_key', '') != '';
+      // Admin only: pending_review -> paid / rejected.
+      allow update: if isAdmin()
+        && resource.data.get('status', '') == 'pending_review'
+        && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['status', 'provider_reference', 'review_reason',
+                      'reviewed_by', 'reviewed_at'])
+        && request.resource.data.get('status', '') in ['paid', 'rejected'];
+      allow delete: if false;
+    }
+
+    // ---------- vibeshort_reports ----------
+
+    match /vibeshort_reports/{reportId} {
+      // Admins read the queue; the reporter may also read their own
+      // reports — submitReport() queries them to dedupe open reports,
+      // so admin-only read would break reporting.
+      allow read: if isAdmin() || isOwner(resource.data, 'reporter_id');
+      // Any signed-in user may report; reporter must be themselves,
+      // status starts 'open'.
+      allow create: if isOwner(request.resource.data, 'reporter_id')
+        && request.resource.data.get('status', '') == 'open';
+      // Admin only: open -> resolved / dismissed.
+      allow update: if isAdmin()
+        && resource.data.get('status', '') == 'open'
+        && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['status', 'resolution', 'resolved_by', 'resolved_at'])
+        && request.resource.data.get('status', '') in ['resolved', 'dismissed'];
+      allow delete: if false;
+    }
+
+    // ---------- vibeshort_blocks ----------
+
+    match /vibeshort_blocks/{blockId} {
+      // NOTE: `resource == null` first — isBlocked / isBlockedBy /
+      // sendChatMessage read block docs that usually do NOT exist
+      // (no block). A missing doc holds no data.
+      allow read: if resource == null
+        || isOwner(resource.data, 'blocker_id')
+        || isOwner(resource.data, 'blocked_id');
+      // Doc id is {blocker}_{blocked}; never block yourself.
+      allow create: if isOwner(request.resource.data, 'blocker_id')
+        && request.resource.data.get('blocked_id', '') != request.auth.uid
+        && blockId == request.auth.uid + '_' + request.resource.data.get('blocked_id', '');
+      allow update: if false;
+      allow delete: if isOwner(resource.data, 'blocker_id');
+    }
+
+    // ---------- vibeshort_friend_requests ----------
+    // NOTE: _latestRequestBetween() uses two single-field queries
+    // (fromUid==me and toUid==me) + client-side filtering, so every
+    // doc it can return is one the caller is a party to. No
+    // composite indexes needed.
+
+    match /vibeshort_friend_requests/{requestId} {
+      // NOTE: `resource == null` first — respondToFriendRequest
+      // reads a request doc that may already have been deleted.
+      allow read: if resource == null
+        || isOwner(resource.data, 'fromUid')
+        || isOwner(resource.data, 'toUid');
+      // Sender only, never to yourself, starts 'pending'.
+      allow create: if isOwner(request.resource.data, 'fromUid')
+        && request.resource.data.get('toUid', '') != request.auth.uid
+        && request.resource.data.get('status', '') == 'pending'
+        && request.resource.data.get('decidedByUid', '') == '';
+      // Recipient only: pending -> accepted / declined, and they must
+      // record themselves as the decider.
+      allow update: if isOwner(resource.data, 'toUid')
+        && resource.data.get('status', '') == 'pending'
+        && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['status', 'decidedByUid', 'decidedAt'])
+        && request.resource.data.get('status', '') in ['accepted', 'declined']
+        && request.resource.data.get('decidedByUid', '') == request.auth.uid;
+      // Either party may delete a DECLINED request only (sendFriend-
+      // Request deletes the old declined doc before sending a fresh one).
+      allow delete: if (isOwner(resource.data, 'fromUid')
+          || isOwner(resource.data, 'toUid'))
+        && resource.data.get('status', '') == 'declined';
+    }
+
+    // ---------- vibeshort_chats + messages ----------
+
+    match /vibeshort_chats/{chatId} {
+      // NOTE: `resource == null` first — _ensureChatDoc reads the
+      // chat doc to check whether it exists yet. A missing doc
+      // holds no data.
+      allow read: if resource == null
+        || (isSignedIn()
+          && request.auth.uid in resource.data.get('participants', []));
+      // Create only for a pair containing the caller, with the doc id
+      // exactly the two uids joined with '_' (see isValidChatId).
+      allow create: if isValidChatId(chatId, request.resource.data.get('participants', []))
+        && request.auth.uid in request.resource.data.get('participants', []);
+      // Participants only; preview / unread-count fields only, and the
+      // doc id must still match the stored participants.
+      allow update: if request.auth.uid in resource.data.get('participants', [])
+        && isValidChatId(chatId, resource.data.get('participants', []))
+        && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['lastMessage', 'lastMessageType', 'lastMessageSenderId',
+                      'lastMessageAt', 'unreadCounts']);
+      allow delete: if false;
+
+      match /messages/{messageId} {
+        allow read: if isChatParticipant(chatId);
+        // Sender must be the caller, type text or photo.
+        allow create: if isChatParticipant(chatId)
+          && request.resource.data.get('senderId', '') == request.auth.uid
+          && request.resource.data.get('type', '') in ['text', 'photo'];
+        // Messages are never edited or deleted by clients.
+        allow update, delete: if false;
+      }
+    }
+
+    // ---------- vibeshort_profile_visits ----------
+
+    match /vibeshort_profile_visits/{visitId} {
+      // Only the profile owner sees who visited them.
+      allow read: if isOwner(resource.data, 'profileUid');
+      // Any signed-in user may record a visit to SOMEONE ELSE's
+      // profile. Doc id is {visitor}_{profile}_{yyyymmdd} (one doc
+      // per visitor + profile + day).
+      allow create: if isOwner(request.resource.data, 'visitorUid')
+        && request.resource.data.get('profileUid', '') != request.auth.uid
+        && visitId.matches(request.auth.uid + '_' + request.resource.data.get('profileUid', '') + '_[0-9]+');
+      // Same-day re-visit only refreshes visitedAt.
+      allow update: if isOwner(resource.data, 'visitorUid')
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['visitedAt'])
+        && request.resource.data.get('visitorUid', '') == resource.data.get('visitorUid', '')
+        && request.resource.data.get('profileUid', '') == resource.data.get('profileUid', '');
+      allow delete: if false;
+    }
+
+    // ---------- vibeshort_notifications ----------
+
+    match /vibeshort_notifications/{notificationId} {
+      // Only the recipient reads their Inbox.
+      allow read: if isOwner(resource.data, 'recipientId');
+      // The actor creates it (actorId == caller), never for
+      // themselves, unread, whitelisted type, and the target must
+      // check out (see isValidNotificationTarget).
+      allow create: if isOwner(request.resource.data, 'actorId')
+        && request.resource.data.get('recipientId', '') != request.auth.uid
+        && request.resource.data.get('read', true) == false
+        && request.resource.data.get('type', '') in ['like', 'comment', 'follow', 'new_video']
+        && isValidNotificationTarget();
+      // Recipient only, and only the read flag (markAllNotificationsRead).
+      allow update: if isOwner(resource.data, 'recipientId')
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read']);
+      allow delete: if false;
+    }
+
+    // ---------- vibeshort_referrals ----------
+
+    match /vibeshort_referrals/{referralId} {
+      allow read: if isOwner(resource.data, 'referrer_id')
+        || isOwner(resource.data, 'referred_user_id')
+        || isAdmin();
+      // Created by the NEW user (recordReferral), for someone else,
+      // starting 'pending'.
+      allow create: if isOwner(request.resource.data, 'referred_user_id')
+        && request.resource.data.get('referrer_id', '') != request.auth.uid
+        && request.resource.data.get('qualification_status', '') == 'pending';
+      // Referred user: pending -> qualified on first completed watch
+      // (qualification only). Admin: mark ineligible ('rejected').
+      allow update: if (isOwner(resource.data, 'referred_user_id')
+          && resource.data.get('qualification_status', '') == 'pending'
+          && request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['qualification_status', 'reward_transaction_id', 'qualified_at'])
+          && request.resource.data.get('qualification_status', '') == 'qualified')
+        || (isAdmin()
+          && request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['qualification_status', 'reviewed_by', 'reviewed_at'])
+          && request.resource.data.get('qualification_status', '') == 'rejected');
+      allow delete: if false;
+    }
+
+    // ---------- vibeshort_earn_claims (idempotency / daily-cap guard) ----------
+
+    match /vibeshort_earn_claims/{claimId} {
+      // NOTE: `resource == null` first — dailyCheckInClaimed and the
+      // credit transactions tx.get() claim docs that usually do NOT
+      // exist yet. A missing doc holds no data.
+      allow read: if resource == null || isOwner(resource.data, 'user_id');
+      // Doc id is {uid}_checkin_{yyyymmdd} or {uid}_watch_{yyyymmdd};
+      // a user can only ever poison their OWN claims.
+      allow create: if isOwner(request.resource.data, 'user_id')
+        && (claimId == request.auth.uid + '_checkin_' + request.resource.data.get('day', '')
+          || claimId == request.auth.uid + '_watch_' + request.resource.data.get('day', ''));
+      // Watch-cap increments only (coins / updated_at).
+      allow update: if isOwner(resource.data, 'user_id')
+        && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['coins', 'updated_at']);
+      allow delete: if false;
+    }
+
+    // ---------- vibeshort_audit_logs ----------
+
+    match /vibeshort_audit_logs/{logId} {
+      allow read: if isAdmin();
+      // Admins only, and the entry must name the caller as the admin.
+      allow create: if isAdmin()
+        && request.resource.data.get('admin_id', '') == request.auth.uid;
+      // The audit trail is append-only.
+      allow update, delete: if false;
+    }
+
+    // ---------- vibeshort_settings ----------
+
+    match /vibeshort_settings/{settingId} {
+      // App reads maintenance notice; only admins change it.
+      allow read: if isSignedIn();
+      allow create, update: if isAdmin();
+      allow delete: if false;
+    }
+
+    // ---------- default: deny everything else ----------
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
