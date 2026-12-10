@@ -4,6 +4,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 import 'package:vibeshort/models/vibe_moderation.dart';
 import 'package:vibeshort/models/vibe_notification.dart';
+import 'package:vibeshort/models/vibe_chat.dart';
 import 'package:vibeshort/models/vibe_user.dart';
 import 'package:vibeshort/models/vibe_video.dart';
 import 'package:vibeshort/models/vibe_wallet.dart';
@@ -297,7 +298,22 @@ class FirestoreService {
       soundOwnerId: soundOwnerId ?? '',
       createdAt: DateTime.now(),
     ).toMap());
-    return doc.id;
+    final videoId = doc.id;
+    // Launch build: tell my followers about the new video
+    // (in-app notification only — never blocks the upload
+    // result, and never throws).
+    unawaited(_notifyFollowersOfNewVideo(
+      videoId,
+      VibeVideo(
+        id: videoId,
+        videoUrl: videoUrl,
+        caption: caption,
+        uid: uid,
+        username: username,
+        createdAt: DateTime.now(),
+      ).thumbUrl,
+    ));
+    return videoId;
   }
 
   // ---------------------------------------------------------------
@@ -2218,5 +2234,450 @@ class FirestoreService {
     await deleteAll(await _historyCol(uid).get());
     await deleteAll(await _followingCol(uid).get());
     await _users.doc(uid).delete();
+  }
+
+  // ---------------------------------------------------------------
+  // Inbox / DMs (launch build)
+  // Data: vibeshort_friend_requests/{id},
+  //       vibeshort_chats/{sortedUidA_sortedUidB},
+  //       vibeshort_chats/{chatId}/messages/{id}
+  //
+  // Rule (user's order, 10 Dec 2026): a direct message opens
+  // ONLY after a friend request is accepted. Sending a message
+  // without an accepted request is refused by [sendChatMessage].
+  // Declined requests can never message. All list queries filter
+  // on ONE field and sort client-side (no composite index exists
+  // in this project — the same lesson as the Following feed).
+  // ---------------------------------------------------------------
+
+  CollectionReference get _friendRequests =>
+      _dbSafe.collection('vibeshort_friend_requests');
+
+  CollectionReference get _chats => _dbSafe.collection('vibeshort_chats');
+
+  CollectionReference get _profileVisits =>
+      _dbSafe.collection('vibeshort_profile_visits');
+
+  /// Deterministic 1:1 chat id — the two uids sorted and joined,
+  /// so the same pair can never have two chats.
+  static String chatIdFor(String a, String b) {
+    final pair = [a, b]..sort();
+    return '${pair[0]}_${pair[1]}';
+  }
+
+  DateTime _docDate(Map<String, dynamic> d, String field) {
+    final raw = d[field];
+    return raw is Timestamp ? raw.toDate() : DateTime(2000);
+  }
+
+  /// The newest friend request between the signed-in user and
+  /// [otherUid] in either direction, or null when there is none.
+  /// Each query filters on ONE field only (this project has no
+  /// composite indexes) — the other side is filtered
+  /// client-side.
+  Future<QueryDocumentSnapshot?> _latestRequestBetween(
+      String myUid, String otherUid) async {
+    final sent = await _friendRequests
+        .where('fromUid', isEqualTo: myUid)
+        .get();
+    final received = await _friendRequests
+        .where('fromUid', isEqualTo: otherUid)
+        .get();
+    QueryDocumentSnapshot? latest;
+    DateTime latestAt = DateTime(2000);
+    bool isBetween(QueryDocumentSnapshot d) {
+      final data = d.data() as Map<String, dynamic>? ?? {};
+      final from = (data['fromUid'] ?? '') as String;
+      final to = (data['toUid'] ?? '') as String;
+      return (from == myUid && to == otherUid) ||
+          (from == otherUid && to == myUid);
+    }
+
+    for (final d in [...sent.docs, ...received.docs]) {
+      if (!isBetween(d)) continue;
+      final at = _docDate(d.data() as Map<String, dynamic>? ?? {},
+          'createdAt');
+      if (latest == null || at.isAfter(latestAt)) {
+        latest = d;
+        latestAt = at;
+      }
+    }
+    return latest;
+  }
+
+  /// Connection state with [otherUid], from the signed-in user's
+  /// side: 'none' | 'pending_sent' | 'pending_received' |
+  /// 'accepted' | 'declined'.
+  Future<String> connectionStatus(String otherUid) async {
+    final myUid = AuthService.instance.uid;
+    if (myUid == null) throw Exception('Please log in first.');
+    if (otherUid == myUid) return 'accepted';
+    final latest = await _latestRequestBetween(myUid, otherUid);
+    if (latest == null) return 'none';
+    final data = latest.data() as Map<String, dynamic>? ?? {};
+    final status = (data['status'] ?? 'pending') as String;
+    if (status == 'accepted') return 'accepted';
+    if (status == 'declined') return 'declined';
+    final fromUid = (data['fromUid'] ?? '') as String;
+    return fromUid == myUid ? 'pending_sent' : 'pending_received';
+  }
+
+  /// Sends a friend request to [toUid]. Returns the resulting
+  /// connection state: 'pending' for a fresh request, 'accepted'
+  /// when already connected, 'pending' when one is already
+  /// waiting, 'declined' when they already declined mine. When I
+  /// declined THEIR request before, the old request is replaced
+  /// by a fresh one from me.
+  Future<String> sendFriendRequest(String toUid) async {
+    final myUid = AuthService.instance.uid;
+    if (myUid == null) throw Exception('Please log in first.');
+    if (toUid == myUid) throw Exception('You cannot message yourself.');
+    final status = await connectionStatus(toUid);
+    if (status == 'accepted') return 'accepted';
+    if (status == 'pending_sent' || status == 'pending_received') {
+      return 'pending';
+    }
+    if (status == 'declined') {
+      final latest = await _latestRequestBetween(myUid, toUid);
+      final decidedBy = latest == null
+          ? ''
+          : ((latest.data() as Map<String, dynamic>? ?? {})['decidedByUid'] ??
+                  '')
+              as String;
+      if (decidedBy != myUid) return 'declined';
+      if (latest != null) await _friendRequests.doc(latest.id).delete();
+    }
+    await _friendRequests.add({
+      'fromUid': myUid,
+      'toUid': toUid,
+      'status': 'pending',
+      'decidedByUid': '',
+      'createdAt': FieldValue.serverTimestamp(),
+    });
+    return 'pending';
+  }
+
+  /// Friend requests waiting for ME to answer, newest first.
+  /// Requests from users I blocked are hidden.
+  Stream<List<VibeFriendRequest>> incomingFriendRequests() {
+    final myUid = AuthService.instance.uid;
+    if (myUid == null) return Stream.value(const []);
+    _ensureBlockedCache();
+    try {
+      return _friendRequests
+          .where('toUid', isEqualTo: myUid)
+          .snapshots()
+          .map((s) {
+        final list = s.docs.map(VibeFriendRequest.fromDoc).toList()
+          ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+        return list
+            .where((r) =>
+                r.status == 'pending' &&
+                !_blockedIdsCache.contains(r.fromUid))
+            .toList();
+      });
+    } catch (e) {
+      debugPrint('incomingFriendRequests failed: $e');
+      return Stream.value(const []);
+    }
+  }
+
+  /// Answers a friend request addressed to me. Accepting also
+  /// creates the chat doc so the conversation shows in the
+  /// Inbox list right away. A second answer is a no-op.
+  Future<void> respondToFriendRequest(String requestId, bool accept) async {
+    final myUid = AuthService.instance.uid;
+    if (myUid == null) throw Exception('Please log in first.');
+    final ref = _friendRequests.doc(requestId);
+    final doc = await ref.get();
+    if (!doc.exists) throw Exception('Request not found.');
+    final data = doc.data() as Map<String, dynamic>? ?? {};
+    if ((data['toUid'] ?? '') != myUid) {
+      throw Exception('This request is not for you.');
+    }
+    if ((data['status'] ?? '') != 'pending') return;
+    final fromUid = (data['fromUid'] ?? '') as String;
+    await ref.update({
+      'status': accept ? 'accepted' : 'declined',
+      'decidedByUid': myUid,
+      'decidedAt': FieldValue.serverTimestamp(),
+    });
+    if (accept && fromUid.isNotEmpty) {
+      await _ensureChatDoc(fromUid);
+    }
+  }
+
+  /// Creates the chat doc for the pair when it does not exist
+  /// yet (empty last message = "Say hello" state in the list).
+  Future<void> _ensureChatDoc(String otherUid) async {
+    final myUid = AuthService.instance.uid;
+    if (myUid == null) return;
+    final ref = _chats.doc(chatIdFor(myUid, otherUid));
+    final doc = await ref.get();
+    if (doc.exists) return;
+    await ref.set({
+      'participants': [myUid, otherUid],
+      'lastMessage': '',
+      'lastMessageType': 'text',
+      'lastMessageSenderId': '',
+      'lastMessageAt': FieldValue.serverTimestamp(),
+      'unreadCounts': {myUid: 0, otherUid: 0},
+      'createdAt': FieldValue.serverTimestamp(),
+    });
+  }
+
+  /// My chats, most recent message first.
+  Stream<List<VibeChat>> myChats() {
+    final myUid = AuthService.instance.uid;
+    if (myUid == null) return Stream.value(const []);
+    try {
+      return _chats
+          .where('participants', arrayContains: myUid)
+          .snapshots()
+          .map((s) {
+        final list = s.docs.map(VibeChat.fromDoc).toList()
+          ..sort((a, b) => b.lastMessageAt.compareTo(a.lastMessageAt));
+        return list;
+      });
+    } catch (e) {
+      debugPrint('myChats failed: $e');
+      return Stream.value(const []);
+    }
+  }
+
+  /// Messages of one chat, oldest first.
+  Stream<List<VibeMessage>> chatMessages(String chatId) {
+    try {
+      return _chats
+          .doc(chatId)
+          .collection('messages')
+          .orderBy('createdAt')
+          .snapshots()
+          .map((s) => s.docs.map(VibeMessage.fromDoc).toList());
+    } catch (e) {
+      debugPrint('chatMessages failed: $e');
+      return Stream.value(const []);
+    }
+  }
+
+  /// Sends a message (text or photo) in [chatId]. Refused when
+  /// the pair has no accepted friend request, or when I blocked
+  /// the other user. Updates the chat doc's preview, timestamp
+  /// and the other side's unread count.
+  Future<void> sendChatMessage({
+    required String chatId,
+    required String otherUid,
+    required String type,
+    String text = '',
+    String photoUrl = '',
+  }) async {
+    final myUid = AuthService.instance.uid;
+    if (myUid == null) throw Exception('Please log in first.');
+    if (type == 'text' && text.trim().isEmpty) {
+      throw Exception('Write something first.');
+    }
+    if (type == 'photo' && photoUrl.isEmpty) {
+      throw Exception('Photo upload failed. Please try again.');
+    }
+    final status = await connectionStatus(otherUid);
+    if (status != 'accepted') {
+      throw Exception(
+          'Send a friend request first — messaging opens after it is accepted.');
+    }
+    final blockedDoc = await _blocks.doc('${myUid}_$otherUid').get();
+    if (blockedDoc.exists) {
+      throw Exception('You blocked this user.');
+    }
+    final preview =
+        type == 'photo' ? '📷 Photo' : text.trim();
+    await _ensureChatDoc(otherUid);
+    final msgRef = _chats.doc(chatId).collection('messages').doc();
+    await msgRef.set({
+      'senderId': myUid,
+      'type': type,
+      'text': type == 'text' ? text.trim() : '',
+      'photoUrl': type == 'photo' ? photoUrl : '',
+      'createdAt': FieldValue.serverTimestamp(),
+    });
+    try {
+      await _chats.doc(chatId).update({
+        'lastMessage':
+            preview.length > 80 ? '${preview.substring(0, 80)}…' : preview,
+        'lastMessageType': type,
+        'lastMessageSenderId': myUid,
+        'lastMessageAt': FieldValue.serverTimestamp(),
+        'unreadCounts.$otherUid': FieldValue.increment(1),
+      });
+    } catch (e) {
+      debugPrint('sendChatMessage chat update failed: $e');
+    }
+  }
+
+  /// Clears my unread count on [chatId] (called when the chat
+  /// is opened).
+  Future<void> markChatRead(String chatId) async {
+    final myUid = AuthService.instance.uid;
+    if (myUid == null) return;
+    try {
+      await _chats.doc(chatId).update({'unreadCounts.$myUid': 0});
+    } catch (e) {
+      debugPrint('markChatRead failed: $e');
+    }
+  }
+
+  /// Live total of my unread chat messages (Inbox badge).
+  Stream<int> unreadChatCount() {
+    return myChats().map((chats) {
+      final myUid = AuthService.instance.uid;
+      var total = 0;
+      for (final c in chats) {
+        total += c.unreadCountFor(myUid ?? '');
+      }
+      return total;
+    });
+  }
+
+  // ---------------------------------------------------------------
+  // Friend-post notifications (launch build)
+  //
+  // When I upload a video, every follower gets an in-app
+  // notification ("X posted a new video") in
+  // `vibeshort_notifications`, type 'new_video'. Best-effort:
+  // a failure never breaks the upload. Push notifications (FCM)
+  // are NOT wired yet — firebase_messaging is not integrated —
+  // so these are in-app only until the FCM setup lands.
+  // ---------------------------------------------------------------
+
+  Future<void> _notifyFollowersOfNewVideo(
+      String videoId, String thumb) async {
+    final myUid = AuthService.instance.uid;
+    if (myUid == null) return;
+    try {
+      final snap = await _dbSafe
+          .collectionGroup('following')
+          .where('targetUid', isEqualTo: myUid)
+          .limit(100)
+          .get();
+      if (snap.docs.isEmpty) return;
+      var name = AuthService.instance.displayName;
+      var photo = AuthService.instance.photoUrl ?? '';
+      final profile = await getUserProfile(myUid);
+      if (profile != null) {
+        if (profile.username.isNotEmpty) name = profile.username;
+        if (profile.photoUrl.isNotEmpty) photo = profile.photoUrl;
+      }
+      final batch = _dbSafe.batch();
+      for (final d in snap.docs) {
+        final followerUid = d.reference.parent.parent?.id ?? '';
+        if (followerUid.isEmpty || followerUid == myUid) continue;
+        batch.set(_notifications.doc(), {
+          'recipientId': followerUid,
+          'actorId': myUid,
+          'actorName': name,
+          'actorPhoto': photo,
+          'type': 'new_video',
+          'videoId': videoId,
+          'videoThumb': thumb.isEmpty ? null : thumb,
+          'text': null,
+          'read': false,
+          'createdAt': FieldValue.serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    } catch (e) {
+      debugPrint('_notifyFollowersOfNewVideo failed: $e');
+    }
+  }
+
+  // ---------------------------------------------------------------
+  // Profile stats (launch build)
+  //
+  // - Total profile views = the sum of `views` over the owner's
+  //   videos (read from the videos already loaded by the profile
+  //   screens — no new counter collection).
+  // - Who liked a video = the video's `likedBy` uid list,
+  //   resolved to profiles.
+  // - Profile visitors = `vibeshort_profile_visits`, one doc per
+  //   visitor + profile + day (idempotent), written when someone
+  //   opens a profile that is not their own. There is deliberately
+  //   NO who-viewed list per video (TikTok does not show it).
+  // ---------------------------------------------------------------
+
+  /// Records that I viewed [profileUid]'s profile — once per
+  /// day per visitor (deterministic doc id). Never throws, never
+  /// records my own profile.
+  Future<void> recordProfileVisit(String profileUid) async {
+    final myUid = AuthService.instance.uid;
+    if (myUid == null || myUid == profileUid) return;
+    try {
+      await _profileVisits.doc('${myUid}_${profileUid}_${_dayKey()}').set(
+        {
+          'visitorUid': myUid,
+          'profileUid': profileUid,
+          'visitedAt': FieldValue.serverTimestamp(),
+        },
+        SetOptions(merge: true),
+      );
+    } catch (e) {
+      debugPrint('recordProfileVisit failed: $e');
+    }
+  }
+
+  /// Who visited [uid]'s profile, most recent visit first
+  /// (one row per visitor).
+  Stream<List<VibeUser>> profileVisitors(String uid) {
+    try {
+      return _profileVisits
+          .where('profileUid', isEqualTo: uid)
+          .snapshots()
+          .asyncMap((snap) async {
+        final rows = snap.docs.map((d) {
+          final data = d.data() as Map<String, dynamic>? ?? {};
+          return (
+            uid: (data['visitorUid'] ?? '').toString(),
+            at: _docDate(data, 'visitedAt'),
+          );
+        }).where((r) => r.uid.isNotEmpty).toList()
+          ..sort((a, b) => b.at.compareTo(a.at));
+        final out = <VibeUser>[];
+        final seen = <String>{};
+        for (final r in rows) {
+          if (!seen.add(r.uid)) continue;
+          final p = await getUserProfile(r.uid);
+          if (p != null) out.add(p);
+          if (out.length >= 100) break;
+        }
+        return out;
+      });
+    } catch (e) {
+      debugPrint('profileVisitors failed: $e');
+      return Stream.value(const []);
+    }
+  }
+
+  /// Live count of profile visitors (badge on the profile).
+  Stream<int> profileVisitorsCount(String uid) {
+    return profileVisitors(uid).map((list) => list.length);
+  }
+
+  /// Who liked one video (live from the video's `likedBy` list).
+  Stream<List<VibeUser>> likersOfVideo(String videoId) {
+    try {
+      return _videos.doc(videoId).snapshots().asyncMap((doc) async {
+        final data = doc.data() as Map<String, dynamic>? ?? {};
+        final ids = ((data['likedBy'] ?? []) as List)
+            .map((e) => e.toString())
+            .toList();
+        final out = <VibeUser>[];
+        for (final id in ids.take(100)) {
+          final p = await getUserProfile(id);
+          if (p != null) out.add(p);
+        }
+        return out;
+      });
+    } catch (e) {
+      debugPrint('likersOfVideo failed: $e');
+      return Stream.value(const []);
+    }
   }
 }

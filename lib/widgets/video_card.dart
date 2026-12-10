@@ -12,6 +12,7 @@ import 'package:vibeshort/services/auth_service.dart';
 import 'package:vibeshort/services/firestore_service.dart';
 import 'package:vibeshort/screens/discover/hashtag_videos_screen.dart';
 import 'package:vibeshort/screens/profile/public_profile_screen.dart';
+import 'package:vibeshort/screens/profile/user_list_screen.dart';
 import 'package:vibeshort/screens/sound/sound_page_screen.dart';
 import 'package:vibeshort/widgets/comments_sheet.dart';
 import 'package:vibeshort/widgets/own_video_sheet.dart';
@@ -28,6 +29,18 @@ String playbackUrlFor(String url) {
       ? '/upload/q_auto:low,w_540,c_limit,vc_auto/'
       : '/upload/q_auto:low,w_720,c_limit,vc_auto/';
   return url.replaceFirst('/upload/', variant);
+}
+
+/// Compact count for the right rail: 1,234 → "1.2K", 2,500,000
+/// → "2.5M". Used for the per-video views count (launch build).
+String _formatCount(int n) {
+  if (n < 1000) return '$n';
+  if (n < 1000000) {
+    final v = n / 1000;
+    return '${v.toStringAsFixed(v >= 10 ? 0 : 1)}K';
+  }
+  final v = n / 1000000;
+  return '${v.toStringAsFixed(v >= 10 ? 0 : 1)}M';
 }
 
 /// One full-screen video in the feed: player + right rail
@@ -655,6 +668,37 @@ class _VideoCardState extends State<VideoCard>
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
+              // Launch build: who liked this video + its views.
+              ListTile(
+                leading: Icon(Icons.favorite_outline,
+                    color: AppTheme.text),
+                title: Text('Liked by',
+                    style: TextStyle(color: AppTheme.text)),
+                subtitle: Text(
+                    '${video.likes} ${video.likes == 1 ? 'like' : 'likes'}',
+                    style: TextStyle(color: AppTheme.muted)),
+                onTap: () {
+                  Navigator.of(sheetCtx).pop();
+                  Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => UserListScreen(
+                        title: 'Liked by',
+                        users: FirestoreService.instance
+                            .likersOfVideo(video.id),
+                      ),
+                    ),
+                  );
+                },
+              ),
+              ListTile(
+                leading: Icon(Icons.visibility_outlined,
+                    color: AppTheme.text),
+                title: Text('Views',
+                    style: TextStyle(color: AppTheme.text)),
+                subtitle: Text(
+                    '${video.views} ${video.views == 1 ? 'view' : 'views'}',
+                    style: TextStyle(color: AppTheme.muted)),
+              ),
               ListTile(
                 leading: Icon(Icons.flag_outlined,
                     color: AppTheme.text),
@@ -883,6 +927,14 @@ class _VideoCardState extends State<VideoCard>
                   color: Colors.white,
                   label: '${video.commentCount}',
                   onTap: _openComments,
+                ),
+                const SizedBox(height: 20),
+                // Launch build: per-video views count on the rail.
+                _railButton(
+                  icon: Icons.visibility_outlined,
+                  color: Colors.white,
+                  label: _formatCount(video.views),
+                  onTap: () {},
                 ),
                 const SizedBox(height: 20),
                 _railButton(

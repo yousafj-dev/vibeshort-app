@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:vibeshort/core/theme/app_theme.dart';
 import 'package:vibeshort/models/vibe_video.dart';
+import 'package:vibeshort/screens/profile/user_list_screen.dart';
 import 'package:vibeshort/services/download_service.dart';
 import 'package:vibeshort/services/firestore_service.dart';
 
@@ -138,6 +139,27 @@ Future<void> showOwnVideoActions(BuildContext context, VibeVideo video) {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
+            // Launch build: per-video views + who liked it.
+            _row(Icons.visibility_outlined, 'Views',
+                subtitle:
+                    '${video.views} ${video.views == 1 ? 'view' : 'views'}'),
+            InkWell(
+              onTap: () {
+                Navigator.of(sheetCtx).pop();
+                Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => UserListScreen(
+                      title: 'Liked by',
+                      users:
+                          FirestoreService.instance.likersOfVideo(video.id),
+                    ),
+                  ),
+                );
+              },
+              child: _row(Icons.favorite_outline, 'Liked by',
+                  subtitle:
+                      '${video.likes} ${video.likes == 1 ? 'like' : 'likes'} — tap to see who'),
+            ),
             InkWell(
               onTap: () {
                 Navigator.of(sheetCtx).pop();

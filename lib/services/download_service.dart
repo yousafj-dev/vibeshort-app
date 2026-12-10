@@ -16,6 +16,13 @@ class DownloadService {
   /// Downloads [videoUrl] and saves it to the gallery. Returns a
   /// user-facing result message ('Saved to your gallery' on
   /// success). Throws nothing — failures come back as messages.
+  ///
+  /// Launch build: the downloaded file carries the VibeShort
+  /// watermark — the Cloudinary URL is rewritten with a lightly
+  /// transparent "VibeShort" text overlay in the bottom-right
+  /// corner, so the watermark is burned into the saved file
+  /// itself. Feed playback is untouched: only downloads use
+  /// this URL.
   static Future<String> downloadVideo(
     String videoUrl, {
     void Function(double progress)? onProgress,
@@ -26,7 +33,7 @@ class DownloadService {
       final stamp = DateTime.now().millisecondsSinceEpoch;
       final file = File('${tmp.path}/vibeshort_$stamp.mp4');
       await Dio().download(
-        videoUrl,
+        _watermarkedUrl(videoUrl),
         file.path,
         options: Options(
           receiveTimeout: const Duration(minutes: 3),
@@ -61,5 +68,24 @@ class DownloadService {
       debugPrint('downloadVideo failed: $e');
       return 'Download failed. Check your connection and try again.';
     }
+  }
+
+  /// Adds the "VibeShort" watermark overlay to a Cloudinary
+  /// video URL (bottom-right, small, lightly transparent). A
+  /// non-Cloudinary URL is returned unchanged. The
+  /// transformation runs once per video on Cloudinary's side
+  /// and is cached for later downloads.
+  static String _watermarkedUrl(String url) {
+    const marker = '/upload/';
+    final i = url.indexOf(marker);
+    if (i < 0) return url;
+    // Text overlay: "VibeShort", white, 70% opacity, 24px,
+    // bottom-right with 20px margins. Layer syntax:
+    // l_text:<font>_<size>:<text>,o_<opacity>,g_south_east,x_20,y_20
+    const overlay =
+        'l_text:arial_24:VibeShort,o_70,g_south_east,x_20,y_20/';
+    return url.substring(0, i + marker.length) +
+        overlay +
+        url.substring(i + marker.length);
   }
 }

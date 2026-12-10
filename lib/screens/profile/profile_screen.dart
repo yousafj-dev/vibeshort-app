@@ -68,6 +68,10 @@ class ProfileScreen extends StatelessWidget {
               final videos = vsnap.data ?? const <VibeVideo>[];
               final likesTotal =
                   videos.fold<int>(0, (sum, v) => sum + v.likes);
+              // Launch build: total profile views = the sum of
+              // my videos' views (real data only).
+              final viewsTotal =
+                  videos.fold<int>(0, (sum, v) => sum + v.views);
               return ListView(
                 children: [
                   const SizedBox(height: 12),
@@ -150,6 +154,29 @@ class ProfileScreen extends StatelessWidget {
                         ),
                       ),
                       _stat('$likesTotal', 'Likes'),
+                    ],
+                  ),
+                  // Launch build: total profile views (sum of my
+                  // videos' views) + who visited my profile.
+                  const SizedBox(height: 12),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      _stat('$viewsTotal', 'Views'),
+                      const SizedBox(width: 56),
+                      _countStat(
+                        FirestoreService.instance.profileVisitorsCount(uid),
+                        'Visitors',
+                        onTap: () => Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) => UserListScreen(
+                              title: 'Profile visitors',
+                              users: FirestoreService.instance
+                                  .profileVisitors(uid),
+                            ),
+                          ),
+                        ),
+                      ),
                     ],
                   ),
                   const SizedBox(height: 18),

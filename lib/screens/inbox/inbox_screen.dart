@@ -1,16 +1,25 @@
 import 'package:flutter/material.dart';
 import 'package:vibeshort/core/theme/app_theme.dart';
+import 'package:vibeshort/models/vibe_chat.dart';
 import 'package:vibeshort/models/vibe_notification.dart';
 import 'package:vibeshort/models/vibe_user.dart';
 import 'package:vibeshort/services/auth_service.dart';
 import 'package:vibeshort/services/firestore_service.dart';
 import 'package:vibeshort/screens/home/video_viewer_screen.dart';
+import 'package:vibeshort/screens/inbox/chat_screen.dart';
 import 'package:vibeshort/screens/profile/public_profile_screen.dart';
 
-/// Inbox tab: likes, comments and new followers on my content,
-/// newest first. Becoming the visible tab marks everything as
-/// read; entries that were unread when the screen opened stay
-/// highlighted for the rest of this visit.
+/// Inbox tab (launch build): two sections matching the approved
+/// mockup — Messages (friend requests on top, then 1:1 chats)
+/// and Notifications (likes, comments, new followers and new
+/// videos from people I follow).
+///
+/// A chat opens only after a friend request is accepted; the
+/// Messages tab is where pending requests are answered.
+/// Becoming the visible tab marks notifications as read only
+/// while the Notifications section is showing; entries that
+/// were unread when the screen opened stay highlighted for the
+/// rest of this visit.
 class InboxScreen extends StatefulWidget {
   /// True while Inbox is the shell's selected tab. (The shell keeps
   /// every tab mounted in an IndexedStack, so visibility — not
@@ -28,10 +37,20 @@ class _InboxScreenState extends State<InboxScreen> {
   /// even after the mark-as-read batch lands.
   final Set<String> _sessionUnread = {};
 
+  /// 0 = Messages, 1 = Notifications.
+  int _tab = 0;
+
   @override
   void didUpdateWidget(InboxScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.active && !oldWidget.active) {
+    if (widget.active && !oldWidget.active && _tab == 1) {
+      FirestoreService.instance.markAllNotificationsRead();
+    }
+  }
+
+  void _selectTab(int i) {
+    setState(() => _tab = i);
+    if (i == 1) {
       FirestoreService.instance.markAllNotificationsRead();
     }
   }
@@ -75,97 +94,241 @@ class _InboxScreenState extends State<InboxScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final myUid = AuthService.instance.uid;
     return Scaffold(
       backgroundColor: AppTheme.bg,
       appBar: AppBar(title: const Text('Inbox')),
-      body: StreamBuilder<VibeUser?>(
-        stream: myUid == null
-            ? Stream.value(null)
-            : FirestoreService.instance.userProfile(myUid),
-        builder: (context, psnap) {
-          final prefs = psnap.data;
-          return StreamBuilder<List<VibeNotification>>(
-            stream: FirestoreService.instance.notifications(),
-            builder: (context, snap) {
-              if (snap.connectionState == ConnectionState.waiting) {
-                return Center(
-                    child:
-                        CircularProgressIndicator(color: AppTheme.accent));
-              }
-              if (snap.hasError) {
-                // A stream error is NOT an empty inbox (audit
-                // fix, Nov 24).
-                return Center(
-                  child: Padding(
-                    padding: const EdgeInsets.all(32),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(Icons.wifi_off,
-                            size: 56, color: AppTheme.muted),
-                        const SizedBox(height: 14),
-                        Text(
-                          'Connection problem',
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                              color: AppTheme.text,
-                              fontSize: 18,
-                              fontWeight: FontWeight.w700),
-                        ),
-                        const SizedBox(height: 6),
-                        Text(
-                          'Your inbox could not load. Check your internet connection and open this tab again.',
-                          textAlign: TextAlign.center,
-                          style: TextStyle(color: AppTheme.muted),
-                        ),
-                      ],
+      body: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+            child: Row(
+              children: [
+                Expanded(child: _tabButton(0, 'Messages')),
+                const SizedBox(width: 8),
+                Expanded(child: _tabButton(1, 'Notifications')),
+              ],
+            ),
+          ),
+          Expanded(
+            child: _tab == 0 ? _messagesTab() : _notificationsTab(),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _tabButton(int index, String label) {
+    final on = _tab == index;
+    final child = Padding(
+      padding: const EdgeInsets.symmetric(vertical: 9),
+      child: Text(
+        label,
+        textAlign: TextAlign.center,
+        style: TextStyle(
+          color: on ? Colors.white : AppTheme.muted,
+          fontSize: 14,
+          fontWeight: FontWeight.w700,
+        ),
+      ),
+    );
+    return GestureDetector(
+      onTap: () => _selectTab(index),
+      child: Container(
+        decoration: BoxDecoration(
+          gradient: on ? AppTheme.primaryGradient : null,
+          color: on ? null : AppTheme.card,
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: child,
+      ),
+    );
+  }
+
+  // ---------------------------------------------------------------
+  // Messages tab: friend requests + chat list
+  // ---------------------------------------------------------------
+
+  Widget _messagesTab() {
+    final myUid = AuthService.instance.uid;
+    if (myUid == null) {
+      return Center(
+        child: Text('Please log in.',
+            style: TextStyle(color: AppTheme.muted)),
+      );
+    }
+    return StreamBuilder<List<VibeFriendRequest>>(
+      stream: FirestoreService.instance.incomingFriendRequests(),
+      builder: (context, rsnap) {
+        final requests = rsnap.data ?? const <VibeFriendRequest>[];
+        return StreamBuilder<List<VibeChat>>(
+          stream: FirestoreService.instance.myChats(),
+          builder: (context, csnap) {
+            if (csnap.connectionState == ConnectionState.waiting &&
+                !csnap.hasData) {
+              return Center(
+                  child: CircularProgressIndicator(color: AppTheme.accent));
+            }
+            final chats = csnap.data ?? const <VibeChat>[];
+            if (requests.isEmpty && chats.isEmpty) {
+              return Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(32),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.chat_bubble_outline,
+                          size: 56, color: AppTheme.muted),
+                      const SizedBox(height: 14),
+                      Text(
+                        'No messages yet',
+                        style: TextStyle(
+                            color: AppTheme.text,
+                            fontSize: 18,
+                            fontWeight: FontWeight.w700),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        'Send a friend request from someone\'s profile — once they accept, you can chat here.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(color: AppTheme.muted),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }
+            return ListView(
+              children: [
+                if (requests.isNotEmpty) ...[
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
+                    child: Text(
+                      'FRIEND REQUESTS • ${requests.length} NEW',
+                      style: TextStyle(
+                        color: AppTheme.muted,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 0.8,
+                      ),
                     ),
                   ),
-                );
-              }
-              final items = (snap.data ?? const <VibeNotification>[])
-                  .where((n) => _typeEnabled(n, prefs))
-                  .toList();
-          for (final n in items) {
-            if (!n.read) _sessionUnread.add(n.id);
-          }
-          if (items.isEmpty) {
-            return Center(
-              child: Padding(
-                padding: EdgeInsets.all(32),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(Icons.notifications_none,
-                        size: 56, color: AppTheme.muted),
-                    SizedBox(height: 14),
-                    Text(
-                      'No notifications yet',
+                  for (final r in requests) _RequestRow(request: r),
+                ],
+                if (chats.isNotEmpty) ...[
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 2),
+                    child: Text(
+                      'MESSAGES',
                       style: TextStyle(
-                          color: AppTheme.text,
-                          fontSize: 18,
-                          fontWeight: FontWeight.w700),
+                        color: AppTheme.muted,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 0.8,
+                      ),
                     ),
-                    SizedBox(height: 6),
-                    Text(
-                      'Likes, comments and new followers will show up here.',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(color: AppTheme.muted),
-                    ),
-                  ],
-                ),
-              ),
+                  ),
+                  for (final c in chats)
+                    _ChatRow(chat: c, myUid: myUid),
+                ],
+              ],
             );
-          }
-              return ListView.builder(
-                itemCount: items.length,
-                itemBuilder: (context, i) => _row(context, items[i]),
+          },
+        );
+      },
+    );
+  }
+
+  // ---------------------------------------------------------------
+  // Notifications tab: the previous Inbox list, unchanged
+  // ---------------------------------------------------------------
+
+  Widget _notificationsTab() {
+    final myUid = AuthService.instance.uid;
+    return StreamBuilder<VibeUser?>(
+      stream: myUid == null
+          ? Stream.value(null)
+          : FirestoreService.instance.userProfile(myUid),
+      builder: (context, psnap) {
+        final prefs = psnap.data;
+        return StreamBuilder<List<VibeNotification>>(
+          stream: FirestoreService.instance.notifications(),
+          builder: (context, snap) {
+            if (snap.connectionState == ConnectionState.waiting) {
+              return Center(
+                  child: CircularProgressIndicator(color: AppTheme.accent));
+            }
+            if (snap.hasError) {
+              // A stream error is NOT an empty inbox (audit
+              // fix, Nov 24).
+              return Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(32),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.wifi_off,
+                          size: 56, color: AppTheme.muted),
+                      const SizedBox(height: 14),
+                      Text(
+                        'Connection problem',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                            color: AppTheme.text,
+                            fontSize: 18,
+                            fontWeight: FontWeight.w700),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        'Your inbox could not load. Check your internet connection and open this tab again.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(color: AppTheme.muted),
+                      ),
+                    ],
+                  ),
+                ),
               );
-            },
-          );
-        },
-      ),
+            }
+            final items = (snap.data ?? const <VibeNotification>[])
+                .where((n) => _typeEnabled(n, prefs))
+                .toList();
+            for (final n in items) {
+              if (!n.read) _sessionUnread.add(n.id);
+            }
+            if (items.isEmpty) {
+              return Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(32),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.notifications_none,
+                          size: 56, color: AppTheme.muted),
+                      const SizedBox(height: 14),
+                      Text(
+                        'No notifications yet',
+                        style: TextStyle(
+                            color: AppTheme.text,
+                            fontSize: 18,
+                            fontWeight: FontWeight.w700),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        'Likes, comments, new followers and new videos from people you follow will show up here.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(color: AppTheme.muted),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }
+            return ListView.builder(
+              itemCount: items.length,
+              itemBuilder: (context, i) => _row(context, items[i]),
+            );
+          },
+        );
+      },
     );
   }
 
@@ -254,6 +417,231 @@ class _InboxScreenState extends State<InboxScreen> {
           ],
         ),
       ),
+    );
+  }
+}
+
+/// One pending friend request: sender, Accept / Decline.
+class _RequestRow extends StatefulWidget {
+  final VibeFriendRequest request;
+
+  const _RequestRow({required this.request});
+
+  @override
+  State<_RequestRow> createState() => _RequestRowState();
+}
+
+class _RequestRowState extends State<_RequestRow> {
+  bool _busy = false;
+
+  Future<void> _answer(bool accept) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      await FirestoreService.instance
+          .respondToFriendRequest(widget.request.id, accept);
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content:
+              Text(e.toString().replaceFirst('Exception: ', ''))));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return StreamBuilder<VibeUser?>(
+      stream: FirestoreService.instance
+          .userProfile(widget.request.fromUid),
+      builder: (context, snap) {
+        final p = snap.data;
+        final name = p?.displayOrFallback ?? 'user';
+        return Container(
+          margin: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: AppTheme.card,
+            borderRadius: BorderRadius.circular(14),
+          ),
+          child: Row(
+            children: [
+              CircleAvatar(
+                radius: 23,
+                backgroundColor: AppTheme.accent2,
+                backgroundImage: (p != null && p.photoUrl.isNotEmpty)
+                    ? NetworkImage(p.photoUrl)
+                    : null,
+                child: (p == null || p.photoUrl.isEmpty)
+                    ? Text(
+                        name.isNotEmpty ? name[0].toUpperCase() : '?',
+                        style: TextStyle(
+                            color: AppTheme.text,
+                            fontWeight: FontWeight.w700),
+                      )
+                    : null,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(name,
+                        style: TextStyle(
+                            color: AppTheme.text,
+                            fontSize: 15,
+                            fontWeight: FontWeight.w700)),
+                    const SizedBox(height: 2),
+                    Text('wants to message you',
+                        style: TextStyle(
+                            color: AppTheme.muted, fontSize: 12.5)),
+                  ],
+                ),
+              ),
+              ElevatedButton(
+                onPressed: _busy ? null : () => _answer(true),
+                style: ElevatedButton.styleFrom(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(20)),
+                ),
+                child: const Text('Accept', style: TextStyle(fontSize: 13)),
+              ),
+              const SizedBox(width: 6),
+              OutlinedButton(
+                onPressed: _busy ? null : () => _answer(false),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: AppTheme.text,
+                  side: BorderSide(color: AppTheme.hairline),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(20)),
+                ),
+                child: const Text('Decline', style: TextStyle(fontSize: 13)),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// One chat in the Messages list: avatar, name, last message,
+/// time and unread badge.
+class _ChatRow extends StatelessWidget {
+  final VibeChat chat;
+  final String myUid;
+
+  const _ChatRow({required this.chat, required this.myUid});
+
+  @override
+  Widget build(BuildContext context) {
+    final otherUid = chat.otherUid(myUid);
+    final unread = chat.unreadCountFor(myUid);
+    return StreamBuilder<VibeUser?>(
+      stream: FirestoreService.instance.userProfile(otherUid),
+      builder: (context, snap) {
+        final p = snap.data;
+        final name = p?.displayOrFallback ?? 'user';
+        final preview = chat.lastMessage.isEmpty
+            ? 'Say hello 👋'
+            : chat.lastMessage;
+        return InkWell(
+          onTap: () => Navigator.of(context).push(
+            MaterialPageRoute(
+              builder: (_) =>
+                  ChatScreen(chatId: chat.id, otherUid: otherUid),
+            ),
+          ),
+          child: Padding(
+            padding:
+                const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
+            child: Row(
+              children: [
+                CircleAvatar(
+                  radius: 24,
+                  backgroundColor: AppTheme.accent2,
+                  backgroundImage: (p != null && p.photoUrl.isNotEmpty)
+                      ? NetworkImage(p.photoUrl)
+                      : null,
+                  child: (p == null || p.photoUrl.isEmpty)
+                      ? Text(
+                          name.isNotEmpty ? name[0].toUpperCase() : '?',
+                          style: TextStyle(
+                              color: AppTheme.text,
+                              fontWeight: FontWeight.w700),
+                        )
+                      : null,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text(name,
+                              style: TextStyle(
+                                  color: AppTheme.text,
+                                  fontSize: 15.5,
+                                  fontWeight: FontWeight.w700)),
+                          if (chat.lastMessage.isNotEmpty)
+                            Text(
+                              timeAgoLabel(chat.lastMessageAt),
+                              style: TextStyle(
+                                  color: AppTheme.muted, fontSize: 11.5),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        preview,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: unread > 0
+                              ? AppTheme.text
+                              : AppTheme.muted,
+                          fontSize: 13.5,
+                          fontWeight: unread > 0
+                              ? FontWeight.w600
+                              : FontWeight.w400,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                if (unread > 0) ...[
+                  const SizedBox(width: 8),
+                  Container(
+                    constraints: const BoxConstraints(
+                        minWidth: 21, minHeight: 21),
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                    decoration: BoxDecoration(
+                      gradient: AppTheme.primaryGradient,
+                      borderRadius: BorderRadius.circular(11),
+                    ),
+                    alignment: Alignment.center,
+                    child: Text(
+                      unread > 99 ? '99+' : '$unread',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 }

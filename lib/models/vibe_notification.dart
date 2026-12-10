@@ -10,7 +10,7 @@ class VibeNotification {
   final String actorName;
   final String actorPhoto;
 
-  /// 'like' | 'comment' | 'follow'
+  /// 'like' | 'comment' | 'follow' | 'new_video'
   final String type;
 
   /// Set for like/comment notifications; null for follows.
@@ -48,6 +48,8 @@ class VibeNotification {
         return t.isEmpty ? 'commented on your video' : 'commented: $t';
       case 'follow':
         return 'started following you';
+      case 'new_video':
+        return 'posted a new video';
       default:
         return 'interacted with you';
     }

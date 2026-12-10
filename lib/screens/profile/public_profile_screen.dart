@@ -5,6 +5,7 @@ import 'package:vibeshort/models/vibe_video.dart';
 import 'package:vibeshort/services/auth_service.dart';
 import 'package:vibeshort/services/firestore_service.dart';
 import 'package:vibeshort/screens/home/video_viewer_screen.dart';
+import 'package:vibeshort/screens/inbox/chat_screen.dart';
 import 'package:vibeshort/screens/profile/user_list_screen.dart';
 import 'package:vibeshort/widgets/report_sheet.dart';
 
@@ -12,10 +13,32 @@ import 'package:vibeshort/widgets/report_sheet.dart';
 /// Follow/Unfollow and their videos grid. Phase 4 adds the safety
 /// actions (blueprint Section 9): Report user and Block / Unblock
 /// in the app-bar overflow menu.
-class PublicProfileScreen extends StatelessWidget {
+///
+/// Launch build: a Message button (friend request → chat once
+/// accepted), a Views stat (sum of the profile's video views),
+/// and a Visitors list. Visiting another profile records one
+/// visit per day (see FirestoreService.recordProfileVisit).
+class PublicProfileScreen extends StatefulWidget {
   final String uid;
 
   const PublicProfileScreen({super.key, required this.uid});
+
+  @override
+  State<PublicProfileScreen> createState() => _PublicProfileScreenState();
+}
+
+class _PublicProfileScreenState extends State<PublicProfileScreen> {
+  String get uid => widget.uid;
+
+  @override
+  void initState() {
+    super.initState();
+    // Launch build: record this visit (once per day, not my own
+    // profile). Best-effort — a failure is swallowed inside.
+    if (uid != AuthService.instance.uid) {
+      FirestoreService.instance.recordProfileVisit(uid);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -49,6 +72,10 @@ class PublicProfileScreen extends StatelessWidget {
               final videos = vsnap.data ?? const <VibeVideo>[];
               final likesTotal =
                   videos.fold<int>(0, (sum, v) => sum + v.likes);
+              // Launch build: total profile views = the sum of
+              // this profile's video views (real data only).
+              final viewsTotal =
+                  videos.fold<int>(0, (sum, v) => sum + v.views);
               return ListView(
                 children: [
                   const SizedBox(height: 12),
@@ -134,11 +161,44 @@ class PublicProfileScreen extends StatelessWidget {
                       _stat('$likesTotal', 'Likes'),
                     ],
                   ),
+                  // Launch build: total profile views = the sum of
+                  // this profile's video views; Visitors (own
+                  // profile only) opens the who-visited list.
+                  const SizedBox(height: 12),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      _stat('$viewsTotal', 'Views'),
+                      if (isMe) ...[
+                        const SizedBox(width: 56),
+                        _countStat(
+                          FirestoreService.instance
+                              .profileVisitorsCount(uid),
+                          'Visitors',
+                          onTap: () => Navigator.of(context).push(
+                            MaterialPageRoute(
+                              builder: (_) => UserListScreen(
+                                title: 'Profile visitors',
+                                users: FirestoreService.instance
+                                    .profileVisitors(uid),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
                   if (!isMe) ...[
                     const SizedBox(height: 18),
                     Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 24),
-                      child: _FollowButton(targetUid: uid),
+                      child: Row(
+                        children: [
+                          Expanded(child: _FollowButton(targetUid: uid)),
+                          const SizedBox(width: 10),
+                          Expanded(child: _MessageButton(targetUid: uid)),
+                        ],
+                      ),
                     ),
                   ],
                   const SizedBox(height: 20),
@@ -380,5 +440,142 @@ class _FollowButton extends StatelessWidget {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
           content: Text(e.toString().replaceFirst('Exception: ', ''))));
     }
+  }
+}
+
+/// Message button for a public profile (launch build). A chat
+/// opens only after a friend request is accepted, so the button
+/// reflects the connection state:
+/// - no request yet: "Message" sends a friend request.
+/// - request sent: "Request sent" (disabled).
+/// - request received: opens the Inbox to answer it.
+/// - accepted: "Message" opens the chat.
+/// - declined: "Request declined" (disabled).
+class _MessageButton extends StatefulWidget {
+  final String targetUid;
+
+  const _MessageButton({required this.targetUid});
+
+  @override
+  State<_MessageButton> createState() => _MessageButtonState();
+}
+
+class _MessageButtonState extends State<_MessageButton> {
+  late Future<String> _statusFuture;
+
+  @override
+  void initState() {
+    super.initState();
+    _statusFuture =
+        FirestoreService.instance.connectionStatus(widget.targetUid);
+  }
+
+  void _refresh() {
+    setState(() {
+      _statusFuture =
+          FirestoreService.instance.connectionStatus(widget.targetUid);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<String>(
+      future: _statusFuture,
+      builder: (context, snap) {
+        final status = snap.data ?? 'none';
+        final busy = snap.connectionState == ConnectionState.waiting;
+        return SizedBox(
+          height: 46,
+          child: switch (status) {
+            'accepted' => ElevatedButton.icon(
+                onPressed: () {
+                  final myUid = AuthService.instance.uid;
+                  if (myUid == null) return;
+                  Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => ChatScreen(
+                        chatId: FirestoreService.chatIdFor(
+                            myUid, widget.targetUid),
+                        otherUid: widget.targetUid,
+                      ),
+                    ),
+                  );
+                },
+                icon: const Icon(Icons.message_outlined, size: 19),
+                label: const Text('Message'),
+                style: ElevatedButton.styleFrom(
+                    minimumSize: const Size.fromHeight(46)),
+              ),
+            'pending_sent' => OutlinedButton(
+                onPressed: null,
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: AppTheme.text,
+                  side: BorderSide(color: AppTheme.hairline),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12)),
+                ),
+                child: const Text('Request sent'),
+              ),
+            'pending_received' => OutlinedButton(
+                onPressed: () {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                        content: Text(
+                            'They sent you a friend request — answer it in your Inbox.')),
+                  );
+                },
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: AppTheme.text,
+                  side: BorderSide(color: AppTheme.hairline),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12)),
+                ),
+                child: const Text('Request received'),
+              ),
+            'declined' => OutlinedButton(
+                onPressed: null,
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: AppTheme.text,
+                  side: BorderSide(color: AppTheme.hairline),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12)),
+                ),
+                child: const Text('Request declined'),
+              ),
+            _ => ElevatedButton.icon(
+                onPressed: busy
+                    ? null
+                    : () async {
+                        try {
+                          final result = await FirestoreService.instance
+                              .sendFriendRequest(widget.targetUid);
+                          if (!context.mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(result == 'accepted'
+                                  ? 'You are already connected.'
+                                  : 'Friend request sent — you can chat once they accept.'),
+                            ),
+                          );
+                          _refresh();
+                        } catch (e) {
+                          if (!context.mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                                content: Text(e
+                                    .toString()
+                                    .replaceFirst('Exception: ', ''))),
+                          );
+                        }
+                      },
+                icon: const Icon(Icons.message_outlined, size: 19),
+                label: const Text('Message'),
+                style: ElevatedButton.styleFrom(
+                    minimumSize: const Size.fromHeight(46)),
+              ),
+          },
+        );
+      },
+    );
   }
 }

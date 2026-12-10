@@ -254,11 +254,16 @@ class _MainShellState extends State<MainShell> {
   }
 
   /// Inbox icon with a live unread-count badge (hidden at zero).
+  /// Launch build: the badge counts unread notifications AND
+  /// unread chat messages together.
   Widget _inboxIcon({required bool active}) {
     return StreamBuilder<int>(
       stream: FirestoreService.instance.unreadNotificationCount(),
-      builder: (context, snap) {
-        final count = snap.data ?? 0;
+      builder: (context, nsnap) {
+        return StreamBuilder<int>(
+          stream: FirestoreService.instance.unreadChatCount(),
+          builder: (context, csnap) {
+            final count = (nsnap.data ?? 0) + (csnap.data ?? 0);
         return Stack(
           clipBehavior: Clip.none,
           children: [
@@ -288,6 +293,8 @@ class _MainShellState extends State<MainShell> {
                 ),
               ),
           ],
+        );
+          },
         );
       },
     );
