@@ -7,6 +7,30 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+// Release signing: Play App Signing UPLOAD key.
+// Google holds the app signing key; this upload key is ours and
+// must stay secret. NEVER hardcode passwords or a keystore path
+// here, and NEVER commit a keystore or key.properties.
+// Sources, in priority order: key.properties (local dev) then
+// environment variables (CI: KEYSTORE_FILE, KEYSTORE_PASSWORD,
+// KEY_ALIAS, KEY_PASSWORD). When no key is configured (plain
+// checkout, no key.properties / env vars) the release build falls
+// back to debug signing so local builds don't break. A Play Store
+// AAB MUST be built with the upload key configured.
+// key.properties location: android/key.properties (official Flutter
+// location). Keys: storeFile, storePassword, keyAlias, keyPassword.
+// storeFile may be absolute, or relative to android/app
+// (e.g. "upload.keystore" when CI decodes it there).
+val keystoreProperties = java.util.Properties()
+val keystorePropertiesFile = rootProject.file("key.properties")
+if (keystorePropertiesFile.exists()) {
+    keystoreProperties.load(java.io.FileInputStream(keystorePropertiesFile))
+}
+val hasUploadKey = (keystoreProperties.getProperty("storeFile") ?: System.getenv("KEYSTORE_FILE")) != null
+    && (keystoreProperties.getProperty("storePassword") ?: System.getenv("KEYSTORE_PASSWORD")) != null
+    && (keystoreProperties.getProperty("keyAlias") ?: System.getenv("KEY_ALIAS")) != null
+    && (keystoreProperties.getProperty("keyPassword") ?: System.getenv("KEY_PASSWORD")) != null
+
 android {
     namespace = "com.vibeshort.app"
     compileSdk = flutter.compileSdkVersion
@@ -17,53 +41,12 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    // Release signing: Play App Signing UPLOAD key.
-    // Google holds the app signing key; this upload key is ours and
-    // must stay secret. NEVER hardcode passwords or a keystore path
-    // here, and NEVER commit a keystore or key.properties.
-    // Priority: key.properties (local dev) -> env vars (CI) -> debug
-    // signing fallback (so local builds don't break without a key).
-    //
-    // key.properties location: android/key.properties (official
-    // Flutter location), or android/app/key.properties as fallback.
-    // Keys: storeFile, storePassword, keyAlias, keyPassword.
-    // storeFile may be absolute, or relative to android/app
-    // (e.g. "upload.keystore" when CI decodes it there).
-    // CI env vars: KEYSTORE_FILE, KEYSTORE_PASSWORD, KEY_ALIAS,
-    // KEY_PASSWORD.
-    val keystoreProperties = java.util.Properties()
-    val keystorePropertiesFile = rootProject.file("key.properties").takeIf { it.exists() }
-        ?: file("key.properties")
-    if (keystorePropertiesFile.exists()) {
-        keystoreProperties.load(java.io.FileInputStream(keystorePropertiesFile))
-    }
-
-    val storeFileValue = keystoreProperties.getProperty("storeFile")
-        ?: System.getenv("KEYSTORE_FILE")
-    val storeFileObj = storeFileValue?.let {
-        val f = java.io.File(it)
-        if (f.isAbsolute) f else file(it)
-    }
-    val storePasswordValue = keystoreProperties.getProperty("storePassword")
-        ?: System.getenv("KEYSTORE_PASSWORD")
-    val keyAliasValue = keystoreProperties.getProperty("keyAlias")
-        ?: System.getenv("KEY_ALIAS")
-    val keyPasswordValue = keystoreProperties.getProperty("keyPassword")
-        ?: System.getenv("KEY_PASSWORD")
-
-    val hasReleaseSigning = storeFileObj?.exists() == true
-        && storePasswordValue != null
-        && keyAliasValue != null
-        && keyPasswordValue != null
-
     signingConfigs {
-        if (hasReleaseSigning) {
-            create("release") {
-                storeFile = storeFileObj
-                storePassword = storePasswordValue
-                keyAlias = keyAliasValue
-                keyPassword = keyPasswordValue
-            }
+        create("release") {
+            keyAlias = keystoreProperties.getProperty("keyAlias") ?: System.getenv("KEY_ALIAS")
+            keyPassword = keystoreProperties.getProperty("keyPassword") ?: System.getenv("KEY_PASSWORD")
+            storeFile = (keystoreProperties.getProperty("storeFile") ?: System.getenv("KEYSTORE_FILE"))?.let { file(it) }
+            storePassword = keystoreProperties.getProperty("storePassword") ?: System.getenv("KEYSTORE_PASSWORD")
         }
     }
 
@@ -97,11 +80,7 @@ android {
             // env vars) falls back to debug signing so local builds
             // don't break. A Play Store AAB MUST be built with the
             // upload key configured (key.properties or CI secrets).
-            signingConfig = if (hasReleaseSigning) {
-                signingConfigs.getByName("release")
-            } else {
-                signingConfigs.getByName("debug")
-            }
+            signingConfig = signingConfigs.getByName(if (hasUploadKey) "release" else "debug")
         }
     }
 }
