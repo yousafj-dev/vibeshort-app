@@ -34,6 +34,27 @@ val hasUploadKey = (keystoreProperties.getProperty("storeFile") ?: System.getenv
     && (keystoreProperties.getProperty("keyAlias") ?: System.getenv("KEY_ALIAS")) != null
     && (keystoreProperties.getProperty("keyPassword") ?: System.getenv("KEY_PASSWORD")) != null
 
+// ABI policy for APK splits (proven by run #135, 10 Dec 2026):
+// the workflow builds two APKs, one per --target-platform
+// (android-arm64, then android-arm). Flutter's --target-platform only
+// restricts the Dart snapshot (libapp.so); plugin native libs (.so,
+// e.g. FFmpeg) follow Gradle's abiFilters. With no abiFilters, every
+// APK shipped all 4 ABIs' plugin libs and ballooned to ~290 MB.
+// So the filter follows this build's target-platform property
+// (check arm64 BEFORE arm: "android-arm64" contains "android-arm").
+// AAB builds (bundleRelease, no --target-platform) keep ALL ABIs —
+// Play splits the bundle per device, so nothing is filtered there.
+val targetPlatform = (project.findProperty("target-platform") as String?) ?: ""
+val isBundleBuild = gradle.startParameter.taskNames.any { it.contains("bundle", ignoreCase = true) }
+val targetAbi: String? = when {
+    isBundleBuild -> null
+    targetPlatform.contains("android-arm64") -> "arm64-v8a"
+    targetPlatform.contains("android-arm") -> "armeabi-v7a"
+    targetPlatform.contains("android-x64") -> "x86_64"
+    targetPlatform.contains("android-x86") -> "x86"
+    else -> "arm64-v8a"
+}
+
 android {
     namespace = "com.vibeshort.app"
     compileSdk = flutter.compileSdkVersion
@@ -60,20 +81,16 @@ android {
         versionCode = flutter.versionCode
         versionName = flutter.versionName
 
-        // ABI policy: do NOT add abiFilters or a gradle splits block
-        // here — Flutter's gradle plugin rejects a manual splits
-        // config when the build runs without --split-per-abi (build
-        // fails in seconds; proven by runs #105-106, 23 Nov 2026). ABI
-        // selection lives in the release build command instead:
-        // .github/workflows/build-apk.yml builds with
-        //   flutter build apk --release --split-per-abi
-        //     --target-platform android-arm,android-arm64
-        // producing two standalone APKs — arm64-v8a (modern 64-bit
-        // phones) and armeabi-v7a (older 32-bit phones) — and no
-        // x86/x86_64 (emulators only). The old arm64-only abiFilters
-        // made the app uninstallable on 32-bit phones ("App isn't
-        // compatible with your phone"); the all-ABI universal APK
-        // ballooned to 326 MB. Splits are the middle path.
+        // One ABI per APK (see the targetAbi mapping above): the
+        // arm64 build ships arm64-v8a plugin libs only, the arm build
+        // ships armeabi-v7a only. No x86/x86_64 (emulators only).
+        // Do NOT add a gradle splits block — Flutter's plugin rejects
+        // a manual splits config (proven by runs #105-106, 23 Nov 2026).
+        if (targetAbi != null) {
+            ndk {
+                abiFilters += listOf(targetAbi)
+            }
+        }
     }
 
     buildTypes {
