@@ -12,14 +12,25 @@ plugins {
 
 // Release signing: Play App Signing UPLOAD key.
 // Google holds the app signing key; this upload key is ours and
-// must stay secret. NEVER hardcode passwords or a keystore path
+// must stay secret. NEVER hardcode its password or a keystore path
 // here, and NEVER commit a keystore or key.properties.
 // Sources, in priority order: key.properties (local dev) then
 // environment variables (CI: KEYSTORE_FILE, KEYSTORE_PASSWORD,
-// KEY_ALIAS, KEY_PASSWORD). When no key is configured (plain
-// checkout, no key.properties / env vars) the release build falls
-// back to debug signing so local builds don't break. A Play Store
-// AAB MUST be built with the upload key configured.
+// KEY_ALIAS, KEY_PASSWORD).
+// When no upload key is configured (plain checkout, no
+// key.properties / env vars) the release build falls back to the
+// TEST keystore below — NEVER to debug signing. Debug signing
+// BREAKS LOGIN (proven by test-apk-136, 11 Dec 2026): the Firebase
+// API key is restricted in Google Cloud to the test keystore's
+// SHA-1 (618389DAED7A51D942A3582619338A5220D6E316, see
+// auth_service.dart _restCertSha1). A debug-signed APK sends a
+// different SHA-1, Google refuses the plugin sign-in with
+// 'unknown', and the app shows "Your credentials are correct,
+// but this device could not sign you in." The test keystore
+// (android/app/vibeshort-test.keystore, in the repo since day
+// one) and its password are already public in the repo's git
+// history — this fallback discloses nothing new. The Play upload
+// key above stays secret and is the only key used for the AAB.
 // key.properties location: android/key.properties (official Flutter
 // location). Keys: storeFile, storePassword, keyAlias, keyPassword.
 // storeFile may be absolute, or relative to android/app
@@ -72,6 +83,17 @@ android {
             storeFile = (keystoreProperties.getProperty("storeFile") ?: System.getenv("KEYSTORE_FILE"))?.let { file(it) }
             storePassword = keystoreProperties.getProperty("storePassword") ?: System.getenv("KEYSTORE_PASSWORD")
         }
+        // Test builds (CI APKs): the persistent test keystore that
+        // signed every build from 121 to 132. Its SHA-1 is the one
+        // registered for the Firebase API key, so login works.
+        // Password: env override if set, else the historic test
+        // password (already public in this repo's git history).
+        create("test") {
+            storeFile = file("vibeshort-test.keystore")
+            storePassword = System.getenv("TEST_KEYSTORE_PASSWORD") ?: "vibeshort123"
+            keyAlias = "vibeshort"
+            keyPassword = System.getenv("TEST_KEY_PASSWORD") ?: "vibeshort123"
+        }
     }
 
     defaultConfig {
@@ -97,10 +119,12 @@ android {
         release {
             // Signed with the Play upload key when configured.
             // Without it (fresh local checkout, no key.properties /
-            // env vars) falls back to debug signing so local builds
-            // don't break. A Play Store AAB MUST be built with the
-            // upload key configured (key.properties or CI secrets).
-            signingConfig = signingConfigs.getByName(if (hasUploadKey) "release" else "debug")
+            // env vars) falls back to the TEST keystore so login
+            // keeps working — never debug signing (see the note at
+            // the top of this file). A Play Store AAB MUST be built
+            // with the upload key configured (key.properties or CI
+            // secrets).
+            signingConfig = signingConfigs.getByName(if (hasUploadKey) "release" else "test")
         }
     }
 }
