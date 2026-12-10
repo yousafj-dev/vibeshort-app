@@ -1428,6 +1428,24 @@ class FirestoreService {
     }
   }
 
+  /// Whether [targetUid] has blocked the signed-in user (live).
+  /// Launch build: DMs are refused in both directions when a
+  /// block exists (audit, 10 Dec 2026 — a blocked ex-friend
+  /// must not be able to keep messaging).
+  Stream<bool> isBlockedBy(String targetUid) {
+    final uid = AuthService.instance.uid;
+    if (uid == null) return Stream.value(false);
+    try {
+      return _blocks
+          .doc('${targetUid}_$uid')
+          .snapshots()
+          .map((d) => d.exists);
+    } catch (e) {
+      debugPrint('isBlockedBy failed: $e');
+      return Stream.value(false);
+    }
+  }
+
   /// Blocks [targetUid]: their videos disappear from my feeds and
   /// I stop following them.
   Future<void> blockUser(String targetUid) async {
@@ -2487,6 +2505,13 @@ class FirestoreService {
     final blockedDoc = await _blocks.doc('${myUid}_$otherUid').get();
     if (blockedDoc.exists) {
       throw Exception('You blocked this user.');
+    }
+    // Block works both ways: when THEY blocked me, I cannot
+    // message them either (audit, 10 Dec 2026).
+    final reverseBlockedDoc =
+        await _blocks.doc('${otherUid}_$myUid').get();
+    if (reverseBlockedDoc.exists) {
+      throw Exception('This user blocked you.');
     }
     final preview =
         type == 'photo' ? '📷 Photo' : text.trim();

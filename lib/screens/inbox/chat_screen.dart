@@ -360,21 +360,30 @@ class _ChatScreenState extends State<ChatScreen> {
           StreamBuilder<bool>(
             stream: FirestoreService.instance.isBlocked(widget.otherUid),
             builder: (context, snap) {
-              if (snap.data == true) {
-                return Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.symmetric(
-                      horizontal: 16, vertical: 14),
-                  color: AppTheme.card,
-                  child: Text(
-                    'You blocked this user. Unblock them from their profile to message again.',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(color: AppTheme.muted, fontSize: 13),
-                  ),
-                );
-              }
-              return SafeArea(
-                top: false,
+              return StreamBuilder<bool>(
+                stream:
+                    FirestoreService.instance.isBlockedBy(widget.otherUid),
+                builder: (context, bsnap) {
+                  final iBlocked = snap.data == true;
+                  final blockedByMe = bsnap.data == true;
+                  if (iBlocked || blockedByMe) {
+                    return Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 16, vertical: 14),
+                      color: AppTheme.card,
+                      child: Text(
+                        iBlocked
+                            ? 'You blocked this user. Unblock them from their profile to message again.'
+                            : 'This user blocked you. You cannot message them.',
+                        textAlign: TextAlign.center,
+                        style:
+                            TextStyle(color: AppTheme.muted, fontSize: 13),
+                      ),
+                    );
+                  }
+                  return SafeArea(
+                    top: false,
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(10, 6, 10, 10),
                   child: Row(
@@ -442,6 +451,8 @@ class _ChatScreenState extends State<ChatScreen> {
                     ],
                   ),
                 ),
+              );
+                },
               );
             },
           ),
