@@ -502,6 +502,10 @@ class _RequestRowState extends State<_RequestRow> {
               ElevatedButton(
                 onPressed: _busy ? null : () => _answer(true),
                 style: ElevatedButton.styleFrom(
+                  // Theme minimumSize is Size.fromHeight(52) = infinite
+                  // width; in this Row it would squeeze the Expanded name
+                  // column to ~0 (vertical text). Bound it here.
+                  minimumSize: const Size(0, 36),
                   padding:
                       const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                   shape: RoundedRectangleBorder(
