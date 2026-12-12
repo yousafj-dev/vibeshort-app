@@ -1,4 +1,6 @@
 import java.io.FileInputStream
+import java.net.URL
+import java.security.MessageDigest
 import java.util.Base64
 import java.util.Properties
 
@@ -105,11 +107,11 @@ if (!testKeystoreFile.exists() && !hasUploadKey) {
         val expectedSha256 = "75f917acf1e5be302d1c06d501bea2601b24d0d9360d96743accc0823858031b"
         println("VibeShort: TEST_KEYSTORE_BASE64 is empty — using temporary bridge download (remove once the secret is set)")
         try {
-            val conn = java.net.URL(bridgeUrl).openConnection()
+            val conn = URL(bridgeUrl).openConnection()
             conn.connectTimeout = 15000
             conn.readTimeout = 30000
             val bytes = conn.getInputStream().readBytes()
-            val actualSha256 = java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+            val actualSha256 = MessageDigest.getInstance("SHA-256").digest(bytes)
                 .joinToString("") { "%02x".format(it.toInt() and 0xFF) }
             if (!actualSha256.equals(expectedSha256, ignoreCase = true)) {
                 throw org.gradle.api.GradleException(
