@@ -146,6 +146,7 @@ class _ChatScreenState extends State<ChatScreen> {
             return Row(
               children: [
                 CircleAvatar(
+                  onBackgroundImageError: (_, __) {},
                   radius: 19,
                   backgroundColor: AppTheme.accent2,
                   backgroundImage: (p != null && p.photoUrl.isNotEmpty)

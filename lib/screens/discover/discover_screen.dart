@@ -212,6 +212,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     final name = u.displayOrFallback;
     return ListTile(
       leading: CircleAvatar(
+        onBackgroundImageError: (_, __) {},
         radius: 22,
         backgroundColor: AppTheme.accent2,
         backgroundImage:

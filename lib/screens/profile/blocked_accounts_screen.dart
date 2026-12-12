@@ -54,6 +54,7 @@ class BlockedAccountsScreen extends StatelessWidget {
               final name = u.displayOrFallback;
               return ListTile(
                 leading: CircleAvatar(
+                  onBackgroundImageError: (_, __) {},
                   backgroundColor: AppTheme.card,
                   backgroundImage:
                       u.photoUrl.isNotEmpty ? NetworkImage(u.photoUrl) : null,

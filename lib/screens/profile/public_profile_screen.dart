@@ -81,6 +81,7 @@ class _PublicProfileScreenState extends State<PublicProfileScreen> {
                   const SizedBox(height: 12),
                   Center(
                     child: CircleAvatar(
+                      onBackgroundImageError: (_, __) {},
                       radius: 46,
                       backgroundColor: AppTheme.card,
                       backgroundImage: profile.photoUrl.isNotEmpty

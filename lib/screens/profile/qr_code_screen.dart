@@ -52,6 +52,7 @@ class QrCodeScreen extends StatelessWidget {
                   ),
                   const SizedBox(height: 26),
                   CircleAvatar(
+                    onBackgroundImageError: (_, __) {},
                     radius: 30,
                     backgroundColor: AppTheme.card,
                     backgroundImage:

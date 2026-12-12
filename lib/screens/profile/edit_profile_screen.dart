@@ -118,6 +118,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
                       child: Stack(
                         children: [
                           CircleAvatar(
+                            onBackgroundImageError: (_, __) {},
                             radius: 52,
                             backgroundColor: AppTheme.card,
                             backgroundImage: _photoUrl.isNotEmpty

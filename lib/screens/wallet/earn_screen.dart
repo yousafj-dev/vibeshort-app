@@ -208,9 +208,11 @@ class _EarnScreenState extends State<EarnScreen> {
                 onPressed: _claiming ? null : _claimCheckIn,
                 // Theme sets minimumSize to Size.fromHeight(52) = infinite
                 // width, which squeezes the Expanded text column in this Row
-                // to ~0 (vertical one-letter-per-line text). Bound it here.
+                // to ~0 (vertical one-letter-per-line text). Bound the
+                // WIDTH here (Size(0, …)); the 48dp height is the Play
+                // accessibility minimum and does not re-squeeze.
                 style: ElevatedButton.styleFrom(
-                  minimumSize: const Size(0, 44),
+                  minimumSize: const Size(0, 48),
                   padding: const EdgeInsets.symmetric(horizontal: 16),
                 ),
                 child: _claiming

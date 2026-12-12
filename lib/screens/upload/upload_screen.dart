@@ -103,6 +103,14 @@ class _UploadScreenState extends State<UploadScreen> {
               textAlign: TextAlign.center,
               style: TextStyle(color: AppTheme.muted, fontSize: 13),
             ),
+            const SizedBox(height: 8),
+            // Why the app asks for access, shown BEFORE the system
+            // permission prompts appear (Play policy: explain why).
+            Text(
+              'Recording uses your camera and microphone; picking a clip uses your gallery. Nothing is uploaded until you post.',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: AppTheme.muted, fontSize: 13),
+            ),
             const SizedBox(height: 28),
             ElevatedButton.icon(
               onPressed: _openRecorder,

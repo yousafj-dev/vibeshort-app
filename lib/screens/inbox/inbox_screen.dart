@@ -344,6 +344,7 @@ class _InboxScreenState extends State<InboxScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             CircleAvatar(
+              onBackgroundImageError: (_, __) {},
               radius: 22,
               backgroundColor: AppTheme.accent2,
               backgroundImage:
@@ -468,6 +469,7 @@ class _RequestRowState extends State<_RequestRow> {
           child: Row(
             children: [
               CircleAvatar(
+                onBackgroundImageError: (_, __) {},
                 radius: 23,
                 backgroundColor: AppTheme.accent2,
                 backgroundImage: (p != null && p.photoUrl.isNotEmpty)
@@ -504,8 +506,10 @@ class _RequestRowState extends State<_RequestRow> {
                 style: ElevatedButton.styleFrom(
                   // Theme minimumSize is Size.fromHeight(52) = infinite
                   // width; in this Row it would squeeze the Expanded name
-                  // column to ~0 (vertical text). Bound it here.
-                  minimumSize: const Size(0, 36),
+                  // column to ~0 (vertical text). Bound the WIDTH here
+                  // (Size(0, …)); the 48dp height is the Play
+                  // accessibility minimum and does not re-squeeze.
+                  minimumSize: const Size(0, 48),
                   padding:
                       const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                   shape: RoundedRectangleBorder(
@@ -567,6 +571,7 @@ class _ChatRow extends StatelessWidget {
             child: Row(
               children: [
                 CircleAvatar(
+                  onBackgroundImageError: (_, __) {},
                   radius: 24,
                   backgroundColor: AppTheme.accent2,
                   backgroundImage: (p != null && p.photoUrl.isNotEmpty)

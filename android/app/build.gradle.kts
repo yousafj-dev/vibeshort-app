@@ -26,11 +26,13 @@ plugins {
 // auth_service.dart _restCertSha1). A debug-signed APK sends a
 // different SHA-1, Google refuses the plugin sign-in with
 // 'unknown', and the app shows "Your credentials are correct,
-// but this device could not sign you in." The test keystore
-// (android/app/vibeshort-test.keystore, in the repo since day
-// one) and its password are already public in the repo's git
-// history — this fallback discloses nothing new. The Play upload
-// key above stays secret and is the only key used for the AAB.
+// but this device could not sign you in." The test keystore file
+// was REMOVED from the public repo (F1, Dec 2026) and is restored
+// at build time from the TEST_KEYSTORE_BASE64 secret (see the
+// "test" signing config below) — never commit it again. Its
+// password is already public in the repo's git history, so this
+// fallback discloses nothing new. The Play upload key above stays
+// secret and is the only key used for the AAB.
 // key.properties location: android/key.properties (official Flutter
 // location). Keys: storeFile, storePassword, keyAlias, keyPassword.
 // storeFile may be absolute, or relative to android/app
@@ -88,8 +90,24 @@ android {
         // registered for the Firebase API key, so login works.
         // Password: env override if set, else the historic test
         // password (already public in this repo's git history).
+        // F1: the keystore file is NO LONGER in the public repo. When
+        // it is missing, restore it from the TEST_KEYSTORE_BASE64
+        // secret (base64 of the exact same keystore — the SHA-1 must
+        // stay identical or login breaks). The CI workflow must pass
+        // that secret as an env var on the build step. If neither the
+        // file nor the secret exists, the build fails at signing time
+        // with a clear missing-file error — never silently debug-signed.
         create("test") {
-            storeFile = file("vibeshort-test.keystore")
+            val testKeystoreFile = file("vibeshort-test.keystore")
+            if (!testKeystoreFile.exists()) {
+                val b64 = System.getenv("TEST_KEYSTORE_BASE64")
+                if (!b64.isNullOrBlank()) {
+                    testKeystoreFile.writeBytes(
+                        java.util.Base64.getDecoder().decode(b64.trim())
+                    )
+                }
+            }
+            storeFile = testKeystoreFile
             storePassword = System.getenv("TEST_KEYSTORE_PASSWORD") ?: "vibeshort123"
             keyAlias = "vibeshort"
             keyPassword = System.getenv("TEST_KEY_PASSWORD") ?: "vibeshort123"

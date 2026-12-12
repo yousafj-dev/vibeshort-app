@@ -952,6 +952,7 @@ class _VideoCardState extends State<VideoCard>
                   icon: _liked ? Icons.favorite : Icons.favorite,
                   color: _liked ? const Color(0xFFFF3B5C) : Colors.white,
                   label: '$_likes',
+                  semanticLabel: 'Like, $_likes likes',
                   onTap: _toggleLike,
                 ),
                 const SizedBox(height: 20),
@@ -959,14 +960,18 @@ class _VideoCardState extends State<VideoCard>
                   icon: Icons.mode_comment,
                   color: Colors.white,
                   label: '${video.commentCount}',
+                  semanticLabel: 'Comments, ${video.commentCount} comments',
                   onTap: _openComments,
                 ),
                 const SizedBox(height: 20),
                 // Launch build: per-video views count on the rail.
+                // Display-only: no action, so not announced as a button.
                 _railButton(
                   icon: Icons.visibility_outlined,
                   color: Colors.white,
                   label: _formatCount(video.views),
+                  semanticLabel: 'Views, ${_formatCount(video.views)} views',
+                  isButton: false,
                   onTap: () {},
                 ),
                 const SizedBox(height: 20),
@@ -974,6 +979,7 @@ class _VideoCardState extends State<VideoCard>
                   icon: Icons.share,
                   color: Colors.white,
                   label: 'Share',
+                  semanticLabel: 'Share video',
                   onTap: _share,
                 ),
                 const SizedBox(height: 20),
@@ -981,6 +987,7 @@ class _VideoCardState extends State<VideoCard>
                   icon: Icons.more_vert,
                   color: Colors.white,
                   label: 'More',
+                  semanticLabel: 'More options',
                   onTap: _openMoreMenu,
                 ),
               ],
@@ -1046,22 +1053,26 @@ class _VideoCardState extends State<VideoCard>
 
   Widget _avatarButton() {
     final photo = widget.video.userPhoto;
-    return GestureDetector(
-      onTap: _openProfile,
-      child: Container(
-        width: 50,
-        height: 50,
-        decoration: BoxDecoration(
-          shape: BoxShape.circle,
-          border: Border.all(color: Colors.white, width: 2),
-          gradient: photo.isEmpty ? AppTheme.primaryGradient : null,
-          color: AppTheme.card,
-        ),
-        child: ClipOval(
-          child: photo.isNotEmpty
-              ? Image.network(photo, fit: BoxFit.cover,
-                  errorBuilder: (_, __, ___) => _avatarLetter())
-              : _avatarLetter(),
+    return Semantics(
+      button: true,
+      label: "Open ${widget.video.username}'s profile",
+      child: GestureDetector(
+        onTap: _openProfile,
+        child: Container(
+          width: 50,
+          height: 50,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            border: Border.all(color: Colors.white, width: 2),
+            gradient: photo.isEmpty ? AppTheme.primaryGradient : null,
+            color: AppTheme.card,
+          ),
+          child: ClipOval(
+            child: photo.isNotEmpty
+                ? Image.network(photo, fit: BoxFit.cover,
+                    errorBuilder: (_, __, ___) => _avatarLetter())
+                : _avatarLetter(),
+          ),
         ),
       ),
     );
@@ -1083,9 +1094,17 @@ class _VideoCardState extends State<VideoCard>
     required Color color,
     required String label,
     required VoidCallback onTap,
+    // TalkBack label; when null the visible count/label is read out.
+    // Views is display-only (no action), so it is announced as text,
+    // not as a button.
+    String? semanticLabel,
+    bool isButton = true,
   }) {
-    return GestureDetector(
-      onTap: onTap,
+    return Semantics(
+      button: isButton,
+      label: semanticLabel ?? label,
+      child: GestureDetector(
+        onTap: onTap,
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -1109,6 +1128,7 @@ class _VideoCardState extends State<VideoCard>
             ),
           ),
         ],
+        ),
       ),
     );
   }

@@ -178,14 +178,14 @@ class _AdminReportsScreenState extends State<AdminReportsScreen> {
                 ElevatedButton(
                   onPressed: _busy ? null : () => _decide(r, dismiss: false),
                   style: ElevatedButton.styleFrom(
-                      minimumSize: const Size(0, 40)),
+                      minimumSize: const Size(0, 48)),
                   child: const Text('Resolve'),
                 ),
                 OutlinedButton(
                   onPressed: _busy ? null : () => _decide(r, dismiss: true),
                   style: OutlinedButton.styleFrom(
                       foregroundColor: AppTheme.text,
-                      minimumSize: const Size(0, 40),
+                      minimumSize: const Size(0, 48),
                       side: BorderSide(color: AppTheme.hairline)),
                   child: const Text('Dismiss'),
                 ),

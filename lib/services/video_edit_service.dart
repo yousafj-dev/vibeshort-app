@@ -1000,21 +1000,30 @@ class VideoEditService {
     // return code and fails below like any other bad bake.
     final done = Completer<FFmpegSession>();
     final totalMs = effDur.inMilliseconds;
-    final session = await FFmpegKit.executeWithArgumentsAsync(
-      args,
-      (s) {
-        if (!done.isCompleted) done.complete(s);
-      },
-      null,
-      onProgress == null
-          ? null
-          : (stats) {
-              if (totalMs > 0) {
-                onProgress(
-                    (stats.getTime() / totalMs).clamp(0.0, 1.0).toDouble());
-              }
-            },
-    );
+    // The native bridge itself can throw (missing binary, bad args)
+    // before the completion callback ever fires; without this the
+    // export would crash instead of failing with the normal message.
+    late final FFmpegSession session;
+    try {
+      session = await FFmpegKit.executeWithArgumentsAsync(
+        args,
+        (s) {
+          if (!done.isCompleted) done.complete(s);
+        },
+        null,
+        onProgress == null
+            ? null
+            : (stats) {
+                if (totalMs > 0) {
+                  onProgress(
+                      (stats.getTime() / totalMs).clamp(0.0, 1.0).toDouble());
+                }
+              },
+      );
+    } catch (e) {
+      debugPrint('FFmpeg launch failed: $e');
+      throw Exception(_failMsg);
+    }
     _activeSessionId = session.getSessionId();
     try {
       final finished = await done.future;

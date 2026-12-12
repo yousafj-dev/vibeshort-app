@@ -67,7 +67,7 @@ class HelpCenterScreen extends StatelessWidget {
         ),
         (
           'How do I delete my account?',
-          'Go to Settings and privacy → Delete account. Your profile, your videos and your watch history are removed from the app and your login is deleted. This cannot be undone.'
+          'Go to Settings and privacy → Delete account. This removes your profile, videos, comments, likes, follows, watch history, wallet and coin records, withdrawal requests, referral records, friend requests, chats and messages, profile visits, reports and blocks from the app\'s database, and deletes your login. Uploaded media files stay on the storage provider but are no longer linked to your account or shown anywhere. You can also ask for deletion by emailing yousafjanii028@gmail.com. This cannot be undone.'
         ),
         (
           'A video is stuck or will not play',
@@ -134,6 +134,10 @@ class TermsScreen extends StatelessWidget {
         (
           'Moderation',
           'Reported content is reviewed by the VibeShort team. Videos can be removed and accounts can be suspended, with the reason recorded, when these terms or community safety require it.'
+        ),
+        (
+          'Copyright and takedowns',
+          'If you believe a video uses your copyrighted work without permission, report it from the video (More → Report video → Copyright violation) or email yousafjanii028@gmail.com with the video link and proof that you own the work. We review every complaint, remove content that infringes, and suspend accounts that repeatedly infringe.'
         ),
         (
           'Wallet and rewards',

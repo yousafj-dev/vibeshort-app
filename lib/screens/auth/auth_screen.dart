@@ -24,6 +24,10 @@ class _AuthScreenState extends State<AuthScreen> {
   final _passCtrl = TextEditingController();
   bool _isSignup = false;
   bool _busy = false;
+  // 18+ gate (signup only): VibeShort includes real-money
+  // withdrawals and is for adults only (Privacy Policy §7, Terms
+  // §1). A plain self-confirmation — no ID is collected.
+  bool _is18Plus = false;
   bool _prefilled = false;
 
   @override
@@ -104,6 +108,11 @@ class _AuthScreenState extends State<AuthScreen> {
           _toast('Username must be at least 3 characters (a-z, 0-9, . _)');
           return;
         }
+        if (!_is18Plus) {
+          _toast(
+              'VibeShort is for people aged 18 and over. Please confirm your age to continue.');
+          return;
+        }
         // The uniqueness check is best-effort: if the CHECK
         // itself throws (Firestore unreachable — e.g. a Fire
         // tablet without Google Play Services, the Amazon
@@ -132,7 +141,14 @@ class _AuthScreenState extends State<AuthScreen> {
         // the chosen identity is stashed locally and the
         // MainShell self-heal creates the doc on a later
         // launch — signup itself proceeds into the app now.
+        // EXCEPT the username race: if someone else claimed this
+        // name between the pre-check and the profile write, the
+        // transaction throws 'This username is taken' — retrying
+        // or stashing would leave a broken account, so the
+        // just-created empty auth account is deleted and the user
+        // stays on this screen to pick another username.
         var profileCreated = false;
+        var usernameTakenAfterSignup = false;
         for (var attempt = 0; attempt < 2 && !profileCreated; attempt++) {
           try {
             await FirestoreService.instance.createUserProfile(
@@ -142,7 +158,20 @@ class _AuthScreenState extends State<AuthScreen> {
               email: email,
             );
             profileCreated = true;
+          } catch (e) {
+            if (e.toString().contains('This username is taken')) {
+              usernameTakenAfterSignup = true;
+              break;
+            }
+          }
+        }
+        if (usernameTakenAfterSignup) {
+          try {
+            await auth.deleteCurrentUser();
           } catch (_) {}
+          _toast(
+              'This username was just taken by someone else. Please pick another one.');
+          return;
         }
         if (!profileCreated) {
           await PrefsService.savePendingProfile(
@@ -327,6 +356,27 @@ class _AuthScreenState extends State<AuthScreen> {
                   prefixIcon: Icon(Icons.lock_outline),
                 ),
               ),
+              if (_isSignup) ...[
+                const SizedBox(height: 4),
+                // 18+ gate: shown before the Create button so the
+                // confirmation is given before the account exists.
+                CheckboxListTile(
+                  value: _is18Plus,
+                  onChanged: _busy
+                      ? null
+                      : (v) => setState(() => _is18Plus = v ?? false),
+                  title: const Text(
+                    'I confirm I am 18 years or older',
+                    style: TextStyle(fontSize: 14),
+                  ),
+                  subtitle: const Text(
+                    'VibeShort includes real-money withdrawals and is for adults only.',
+                    style: TextStyle(fontSize: 12),
+                  ),
+                  contentPadding: EdgeInsets.zero,
+                  controlAffinity: ListTileControlAffinity.leading,
+                ),
+              ],
               if (!_isSignup)
                 Align(
                   alignment: Alignment.centerRight,

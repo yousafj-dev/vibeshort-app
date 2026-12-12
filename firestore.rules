@@ -84,6 +84,25 @@ service cloud.firestore {
               && !(request.auth.uid in newLikedBy)));
     }
 
+    // Ledger amounts are in PKR (CoinRules.pkrForCoins: coins / 10).
+    // The app's real credit values are: daily check-in 10 coins =
+    // Rs 1, watch reward 2 coins = Rs 0.20, referral inviter 100
+    // coins = Rs 10, referral welcome 50 coins = Rs 5. A forged
+    // client used to be able to write any positive amount for any
+    // credit type (only the sign was checked); the per-type caps
+    // below refuse that. Caps use <= (not ==) so a floating-point
+    // representation difference can never block a legitimate credit;
+    // a smaller-than-real amount only ever under-credits the forger.
+    function isValidCreditAmount() {
+      let t = request.resource.data.get('type', '');
+      let a = request.resource.data.get('amount', 0);
+      return (t == 'daily_checkin' && a > 0 && a <= 1)
+        || (t == 'watch_reward' && a > 0 && a <= 0.2)
+        || (t == 'referral_inviter' && a > 0 && a <= 10)
+        || (t == 'referral_welcome' && a > 0 && a <= 5)
+        || (t == 'withdrawal' && a < 0);
+    }
+
     // Notification targets must be real: like/comment go to the video
     // owner, new_video comes from the video owner to one of their
     // followers, follow requires the actor to actually follow the
@@ -153,17 +172,21 @@ service cloud.firestore {
     match /vibeshort_videos/{videoId} {
       allow read: if isSignedIn();
       // Create only as yourself, as a fresh active video with zero counts.
+      // Server-side length cap: a caption is at most 500 characters
+      // (the client enforces the same; rules are the guarantee).
       allow create: if request.auth.uid == request.resource.data.get('uid', '')
         && request.resource.data.get('moderationStatus', '') == 'active'
         && request.resource.data.get('likes', -1) == 0
         && request.resource.data.get('views', -1) == 0
-        && request.resource.data.get('commentCount', -1) == 0;
+        && request.resource.data.get('commentCount', -1) == 0
+        && request.resource.data.get('caption', '').size() <= 500;
       // Owner: caption/hashtags/pin only. Admin: moderationStatus ->
       // 'removed' only. Anyone signed in: a like toggle, a +1 view, or
       // a +1 commentCount — nothing else may change on a video doc.
       allow update: if (resource.data.get('uid', '') == request.auth.uid
           && request.resource.data.diff(resource.data).affectedKeys()
-              .hasOnly(['caption', 'hashtags', 'pinned', 'pinnedAt']))
+              .hasOnly(['caption', 'hashtags', 'pinned', 'pinnedAt'])
+          && request.resource.data.get('caption', '').size() <= 500)
         || (isAdmin()
           && request.resource.data.diff(resource.data).affectedKeys()
               .hasOnly(['moderationStatus'])
@@ -184,7 +207,9 @@ service cloud.firestore {
       match /comments/{commentId} {
         // Also covers the admin panel's collectionGroup('comments').
         allow read: if isSignedIn();
-        allow create: if request.auth.uid == request.resource.data.get('uid', '');
+        // Server-side length cap: a comment is at most 500 characters.
+        allow create: if request.auth.uid == request.resource.data.get('uid', '')
+          && request.resource.data.get('text', '').size() <= 500;
         allow update: if false;
         // Comment author, video owner, or admin. The video-owner
         // branch also covers deleteOwnVideo / deleteMyAccountData,
@@ -238,11 +263,10 @@ service cloud.firestore {
           && request.resource.data.get('type', '') in ['withdrawal', 'daily_checkin',
               'watch_reward', 'referral_inviter', 'referral_welcome']
           && (request.resource.data.get('amount', 0) is number)
-          && (request.resource.data.get('type', '') == 'withdrawal'
-            ? request.resource.data.get('amount', 0) < 0
-            : request.resource.data.get('amount', 0) > 0))
+          && isValidCreditAmount())
         || (request.resource.data.get('type', '') == 'referral_inviter'
           && request.resource.data.get('status', '') == 'available'
+          && isValidCreditAmount()
           && txId == 'refinv_' + request.resource.data.get('reference', '')
           && exists(/databases/$(database)/documents/vibeshort_referrals/$(request.resource.data.get('reference', '')))
           && get(/databases/$(database)/documents/vibeshort_referrals/$(request.resource.data.get('reference', ''))).data.get('referrer_id', '') == request.resource.data.get('user_id', '')
@@ -260,11 +284,13 @@ service cloud.firestore {
 
     match /vibeshort_withdrawal_requests/{requestId} {
       allow read: if isOwner(resource.data, 'user_id') || isAdmin();
-      // Owner submits with status 'pending_review' only.
+      // Owner submits with status 'pending_review' only. Amount is
+      // in PKR; the minimum withdrawal is Rs 500 (the client checks
+      // the same — rules are the guarantee).
       allow create: if isOwner(request.resource.data, 'user_id')
         && request.resource.data.get('status', '') == 'pending_review'
         && (request.resource.data.get('amount', 0) is number)
-        && request.resource.data.get('amount', 0) > 0
+        && request.resource.data.get('amount', 0) >= 500
         && request.resource.data.get('idempotency_key', '') != '';
       // Admin only: pending_review -> paid / rejected.
       allow update: if isAdmin()
@@ -338,11 +364,15 @@ service cloud.firestore {
             .hasOnly(['status', 'decidedByUid', 'decidedAt'])
         && request.resource.data.get('status', '') in ['accepted', 'declined']
         && request.resource.data.get('decidedByUid', '') == request.auth.uid;
-      // Either party may delete a DECLINED request only (sendFriend-
-      // Request deletes the old declined doc before sending a fresh one).
+      // Either party may delete a DECLINED request (sendFriendRequest
+      // deletes the old declined doc before sending a fresh one) or an
+      // ACCEPTED one — deleting an accepted request is unfriending,
+      // and blocking (see blockUser) ends the connection this way so
+      // unblocking does not silently restore DMs. A pending request
+      // can only be answered, never deleted.
       allow delete: if (isOwner(resource.data, 'fromUid')
           || isOwner(resource.data, 'toUid'))
-        && resource.data.get('status', '') == 'declined';
+        && resource.data.get('status', '') in ['declined', 'accepted'];
     }
 
     // ---------- vibeshort_chats + messages ----------
@@ -370,9 +400,13 @@ service cloud.firestore {
       match /messages/{messageId} {
         allow read: if isChatParticipant(chatId);
         // Sender must be the caller, type text or photo.
+        // Server-side length cap: a text message is at most 1000
+        // characters (the client enforces the same).
         allow create: if isChatParticipant(chatId)
           && request.resource.data.get('senderId', '') == request.auth.uid
-          && request.resource.data.get('type', '') in ['text', 'photo'];
+          && request.resource.data.get('type', '') in ['text', 'photo']
+          && (request.resource.data.get('type', '') != 'text'
+              || request.resource.data.get('text', '').size() <= 1000);
         // Messages are never edited or deleted by clients.
         allow update, delete: if false;
       }
@@ -449,14 +483,18 @@ service cloud.firestore {
       // exist yet. A missing doc holds no data.
       allow read: if resource == null || isOwner(resource.data, 'user_id');
       // Doc id is {uid}_checkin_{yyyymmdd} or {uid}_watch_{yyyymmdd};
-      // a user can only ever poison their OWN claims.
+      // a user can only ever poison their OWN claims. The running
+      // 'coins' total can never exceed the 50/day watch cap (check-in
+      // claims hold 10) — a forged higher total is refused.
       allow create: if isOwner(request.resource.data, 'user_id')
         && (claimId == request.auth.uid + '_checkin_' + request.resource.data.get('day', '')
-          || claimId == request.auth.uid + '_watch_' + request.resource.data.get('day', ''));
+          || claimId == request.auth.uid + '_watch_' + request.resource.data.get('day', ''))
+        && request.resource.data.get('coins', 0) <= 50;
       // Watch-cap increments only (coins / updated_at).
       allow update: if isOwner(resource.data, 'user_id')
         && request.resource.data.diff(resource.data).affectedKeys()
-            .hasOnly(['coins', 'updated_at']);
+            .hasOnly(['coins', 'updated_at'])
+        && request.resource.data.get('coins', 0) <= 50;
       allow delete: if false;
     }
 
@@ -478,6 +516,40 @@ service cloud.firestore {
       allow read: if isSignedIn();
       allow create, update: if isAdmin();
       allow delete: if false;
+    }
+
+    // ---------- vibeshort_usernames (username claims) ----------
+
+    // One doc per username, doc id = the username. Created atomically
+    // with the profile doc inside a transaction (see createUserProfile):
+    // two sign-ups racing for the same name cannot both win. The
+    // create rule also refuses a claim that already exists, so the
+    // name stays unique even if the client is bypassed. Nobody may
+    // edit or delete a claim — the name is released only when the
+    // account itself is deleted (deleteMyAccountData).
+    match /vibeshort_usernames/{username} {
+      allow read: if true;
+      allow create: if isOwner(request.resource.data, 'uid')
+        && request.resource.data.get('username', '') == username
+        && !exists(/databases/$(database)/documents/vibeshort_usernames/$(username));
+      allow update, delete: if false;
+    }
+
+    // ---------- vibeshort_video_views (once-per-viewer view markers) ----------
+
+    // recordView writes one marker per (video, viewer) — doc id
+    // {videoId}_{uid} — and only then increments the counter. Rules
+    // refuse a second marker for the same pair, so a replayed or bot
+    // write cannot inflate the count. The video-doc +1-only rule
+    // (above) is the second layer. Markers are write-only for
+    // clients; the app never reads them.
+    match /vibeshort_video_views/{markerId} {
+      allow read: if false;
+      allow create: if isOwner(request.resource.data, 'uid')
+        && request.resource.data.get('videoId', '') != ''
+        && markerId == request.resource.data.get('videoId', '') + '_' + request.auth.uid
+        && !exists(/databases/$(database)/documents/vibeshort_video_views/$(markerId));
+      allow update, delete: if false;
     }
 
     // ---------- default: deny everything else ----------

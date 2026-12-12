@@ -128,6 +128,7 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
           Row(
             children: [
               CircleAvatar(
+                onBackgroundImageError: (_, __) {},
                 radius: 22,
                 backgroundColor: AppTheme.bg,
                 backgroundImage:

@@ -77,6 +77,7 @@ class ProfileScreen extends StatelessWidget {
                   const SizedBox(height: 12),
                   Center(
                     child: CircleAvatar(
+                      onBackgroundImageError: (_, __) {},
                       radius: 46,
                       backgroundColor: AppTheme.card,
                       backgroundImage:

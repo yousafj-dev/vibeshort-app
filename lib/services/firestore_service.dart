@@ -87,25 +87,48 @@ class FirestoreService {
   }
 
   /// Creates the profile doc for a freshly signed-up user.
+  ///
+  /// The username is claimed in a Firestore transaction on
+  /// vibeshort_usernames/{username}: two sign-ups racing for the same
+  /// name cannot both win — the loser gets 'This username is taken'
+  /// and must pick another name (the sign-up screen deletes the
+  /// just-created empty auth account so the user can retry with a new
+  /// username). [usernameTaken] still runs before sign-up as the fast
+  /// path; the transaction is the server-side guarantee. Rules also
+  /// refuse a claim doc that already exists, so the name stays unique
+  /// even if the client is bypassed.
   Future<void> createUserProfile({
     required String uid,
     required String displayName,
     required String username,
     required String email,
   }) async {
-    await _users.doc(uid).set({
-      'displayName': displayName,
-      'username': username,
-      'photoUrl': '',
-      'bio': '',
-      'email': email,
-      // Phase 4 safety defaults (blueprint Sections 5 + 9). The
-      // role is only ever CHANGED directly in Firestore — no app
-      // UI can grant admin.
-      'role': 'user',
-      'status': 'active',
-      'suspensionReason': '',
-      'createdAt': FieldValue.serverTimestamp(),
+    await _dbSafe.runTransaction((txn) async {
+      final claimRef =
+          _dbSafe.collection('vibeshort_usernames').doc(username);
+      final existing = await txn.get(claimRef);
+      if (existing.exists) {
+        throw Exception('This username is taken. Please pick another one.');
+      }
+      txn.set(claimRef, {
+        'uid': uid,
+        'username': username,
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+      txn.set(_users.doc(uid), {
+        'displayName': displayName,
+        'username': username,
+        'photoUrl': '',
+        'bio': '',
+        'email': email,
+        // Phase 4 safety defaults (blueprint Sections 5 + 9). The
+        // role is only ever CHANGED directly in Firestore — no app
+        // UI can grant admin.
+        'role': 'user',
+        'status': 'active',
+        'suspensionReason': '',
+        'createdAt': FieldValue.serverTimestamp(),
+      });
     });
   }
 
@@ -594,17 +617,50 @@ class FirestoreService {
       return _followingCol(myUid).snapshots().asyncExpand((snap) {
         final uids = snap.docs.map((d) => d.id).toList();
         if (uids.isEmpty) return Stream.value(const <VibeVideo>[]);
-        return _videos
-            .where('uid', whereIn: uids.take(30).toList())
-            .snapshots()
-            .map((s) {
-          final list = s.docs
-              .map(VibeVideo.fromDoc)
-              .where(_isVisible)
-              .toList()
-            ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
-          return list;
-        });
+        // Firestore whereIn takes at most 30 values: split a long
+        // following list into 30-uid chunks and merge one live query
+        // stream per chunk, re-sorted client-side (no composite index
+        // needed, same as before). Previously only the first 30
+        // followed accounts ever appeared in the feed.
+        final chunks = <List<String>>[];
+        for (var i = 0; i < uids.length; i += 30) {
+          chunks.add(uids.sublist(
+              i, i + 30 > uids.length ? uids.length : i + 30));
+        }
+        final controller = StreamController<List<VibeVideo>>();
+        final latest = <int, List<VibeVideo>>{};
+        // Raw StreamSubscription: the video query's snapshot type is
+        // QuerySnapshot<Object?> here; the generic form does not match.
+        final subs = <StreamSubscription>[];
+        controller.onListen = () {
+          for (var c = 0; c < chunks.length; c++) {
+            final idx = c;
+            final sub = _videos
+                .where('uid', whereIn: chunks[idx])
+                .snapshots()
+                .listen(
+              (s) {
+                latest[idx] = s.docs
+                    .map(VibeVideo.fromDoc)
+                    .where(_isVisible)
+                    .toList();
+                final merged = latest.values.expand((l) => l).toList()
+                  ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+                if (!controller.isClosed) controller.add(merged);
+              },
+              onError: (Object e) {
+                if (!controller.isClosed) controller.addError(e);
+              },
+            );
+            subs.add(sub);
+          }
+        };
+        controller.onCancel = () async {
+          for (final s in subs) {
+            await s.cancel();
+          }
+        };
+        return controller.stream;
       });
     } catch (e) {
       debugPrint('followingFeed failed: $e');
@@ -1500,6 +1556,22 @@ class FirestoreService {
     } catch (_) {
       // Unfollow is best-effort; the block itself already stands.
     }
+    // Blocking ends the connection: an ACCEPTED friend request is
+    // deleted (unfriend) so unblocking does not silently restore
+    // DMs — a fresh request is needed to message again. The rules
+    // allow either party to delete an accepted request; a pending
+    // request is left alone (it was never accepted). Best-effort:
+    // until the updated rules are published live, the delete is
+    // refused and the block itself still stands.
+    try {
+      final req = await _latestRequestBetween(uid, targetUid);
+      if (req != null) {
+        final data = req.data() as Map<String, dynamic>? ?? {};
+        if ((data['status'] ?? '') == 'accepted') {
+          await _friendRequests.doc(req.id).delete();
+        }
+      }
+    } catch (_) {}
   }
 
   Future<void> unblockUser(String targetUid) async {
@@ -2171,11 +2243,27 @@ class FirestoreService {
 
   /// Counts one view of [video] for the Creator dashboard: only
   /// for a non-owner viewer, only once per session per video.
+  ///
+  /// The count is no longer client-only: a marker doc
+  /// vibeshort_video_views/{videoId}_{uid} is written FIRST, and
+  /// rules refuse a second marker for the same pair — so a replayed
+  /// or bot write cannot inflate the counter. Only after the marker
+  /// lands does the +1 increment run (itself rules-limited to +1 on
+  /// the views field only). If the marker is refused, the increment
+  /// never happens. The session set stays as the cheap first filter.
   Future<void> recordView(VibeVideo video) async {
     final myUid = AuthService.instance.uid;
     if (myUid == null || video.uid == myUid) return;
     if (!_viewedThisSession.add(video.id)) return;
     try {
+      await _dbSafe
+          .collection('vibeshort_video_views')
+          .doc('${video.id}_$myUid')
+          .set({
+        'uid': myUid,
+        'videoId': video.id,
+        'createdAt': FieldValue.serverTimestamp(),
+      });
       await _videos
           .doc(video.id)
           .update({'views': FieldValue.increment(1)});

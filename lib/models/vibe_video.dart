@@ -151,10 +151,12 @@ class VibeVideo {
       uid: (d['uid'] ?? '') as String,
       username: (d['username'] ?? 'user') as String,
       userPhoto: (d['userPhoto'] ?? '') as String,
-      likes: (d['likes'] ?? 0) as int,
+      // num.toInt() accepts both int and double; a legacy double
+      // count no longer crashes the feed with a bad `as int` cast.
+      likes: (d['likes'] as num?)?.toInt() ?? 0,
       likedBy:
           ((d['likedBy'] ?? []) as List).map((e) => e.toString()).toList(),
-      commentCount: (d['commentCount'] ?? 0) as int,
+      commentCount: (d['commentCount'] as num?)?.toInt() ?? 0,
       hashtags: ((d['hashtags'] ?? []) as List)
           .map((e) => e.toString().toLowerCase())
           .toList(),
@@ -166,7 +168,7 @@ class VibeVideo {
       pinnedAt:
           d['pinnedAt'] is Timestamp ? (d['pinnedAt'] as Timestamp).toDate() : null,
       moderationStatus: (d['moderationStatus'] ?? 'active') as String,
-      views: (d['views'] ?? 0) as int,
+      views: (d['views'] as num?)?.toInt() ?? 0,
       createdAt: ts,
     );
   }

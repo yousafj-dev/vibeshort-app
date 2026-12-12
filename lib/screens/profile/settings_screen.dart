@@ -173,8 +173,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
       builder: (ctx) => AlertDialog(
         backgroundColor: AppTheme.card,
         title: const Text('Delete your account?'),
+        // Wording matches Privacy Policy §6 (full scope) and the
+        // Help Center answer — not the old narrow version.
         content: const Text(
-            'Your profile, videos, comments, likes, follows, wallet and chat records will be deleted. This cannot be undone.'),
+            'This deletes your profile, videos, comments, likes, follows, watch history, wallet and coin records, withdrawal requests, referral records, friend requests, chats and messages, profile visits, reports and blocks, and your login. Uploaded media stays on the storage provider but is no longer linked to your account or shown anywhere. This cannot be undone.'),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(false),
