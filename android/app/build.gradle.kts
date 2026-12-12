@@ -69,6 +69,35 @@ val targetAbi: String? = when {
     else -> "arm64-v8a"
 }
 
+// F1 restore (Dec 2026): the test keystore file was deleted from the
+// public repo. Restore it HERE — at the top level, before android {}
+// configures any signing config — so it runs no matter which signing
+// config the build picks. (Run #143 failed because the restore lived
+// only inside the "test" signing config and the file was never
+// created.) Only the LENGTH of the secret is ever printed, never
+// its value. Skipped entirely when an upload key is configured
+// (hasUploadKey), because the AAB then does not need the test keystore.
+val testKeystoreFile = rootProject.file("app/vibeshort-test.keystore")
+if (!testKeystoreFile.exists() && !hasUploadKey) {
+    val testB64 = System.getenv("TEST_KEYSTORE_BASE64")
+    if (testB64.isNullOrBlank()) {
+        throw org.gradle.api.GradleException(
+            "VibeShort test keystore is missing AND TEST_KEYSTORE_BASE64 is empty. " +
+            "Re-save the TEST_KEYSTORE_BASE64 GitHub secret (base64 of vibeshort-test.keystore, 3520 chars)."
+        )
+    }
+    println("VibeShort: restoring test keystore from TEST_KEYSTORE_BASE64 (length=${testB64.length})")
+    try {
+        testKeystoreFile.writeBytes(Base64.getDecoder().decode(testB64.trim()))
+    } catch (e: IllegalArgumentException) {
+        throw org.gradle.api.GradleException(
+            "TEST_KEYSTORE_BASE64 is not valid base64 (length=${testB64.length}) — the saved secret looks truncated. " +
+            "Re-save the full 3520-char value as the TEST_KEYSTORE_BASE64 GitHub secret."
+        )
+    }
+    println("VibeShort: test keystore restored (${testKeystoreFile.length()} bytes)")
+}
+
 android {
     namespace = "com.vibeshort.app"
     compileSdk = flutter.compileSdkVersion
