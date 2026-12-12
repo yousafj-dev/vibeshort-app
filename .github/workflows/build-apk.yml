@@ -1,9 +1,9 @@
 name: Build VibeShort APK
 
-# Push-based route: full Flutter source lives at the repo root.
-# On every push to main, builds a release APK on GitHub's servers and
-# publishes it as a Release so it can be downloaded as a plain .apk
-# on a phone (no artifact/zip handling needed).
+Push-based route: full Flutter source lives at the repo root.
+On every push to main, builds a release APK on GitHub's servers and
+publishes it as a Release so it can be downloaded as a plain .apk
+on a phone (no artifact/zip handling needed).
 
 on:
   push:
@@ -29,8 +29,10 @@ jobs:
           channel: 'stable'
 
       - name: Build release APK
+        env:
+          TEST_KEYSTORE_BASE64: ${{ secrets.TEST_KEYSTORE_BASE64 }}
         run: |
-                flutter pub get && flutter build apk --release --target-platform android-arm64 && mv build/app/outputs/flutter-apk/app-release.apk build/app-arm64-v8a-release.apk && flutter build apk --release --target-platform android-arm && mv build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk && mv build/app-arm64-v8a-release.apk build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
+          flutter pub get && flutter build apk --release --target-platform android-arm64 && mv build/app/outputs/flutter-apk/app-release.apk build/app-arm64-v8a-release.apk && flutter build apk --release --target-platform android-arm && mv build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk && mv build/app-arm64-v8a-release.apk build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
       - name: Publish APK as a release download
         uses: softprops/action-gh-release@v2
         with:
