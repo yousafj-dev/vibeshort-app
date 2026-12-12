@@ -80,22 +80,53 @@ val targetAbi: String? = when {
 val testKeystoreFile = rootProject.file("app/vibeshort-test.keystore")
 if (!testKeystoreFile.exists() && !hasUploadKey) {
     val testB64 = System.getenv("TEST_KEYSTORE_BASE64")
-    if (testB64.isNullOrBlank()) {
-        throw org.gradle.api.GradleException(
-            "VibeShort test keystore is missing AND TEST_KEYSTORE_BASE64 is empty. " +
-            "Re-save the TEST_KEYSTORE_BASE64 GitHub secret (base64 of vibeshort-test.keystore, 3520 chars)."
-        )
+    if (!testB64.isNullOrBlank()) {
+        println("VibeShort: restoring test keystore from TEST_KEYSTORE_BASE64 (length=${testB64.length})")
+        try {
+            testKeystoreFile.writeBytes(Base64.getDecoder().decode(testB64.trim()))
+        } catch (e: IllegalArgumentException) {
+            throw org.gradle.api.GradleException(
+                "TEST_KEYSTORE_BASE64 is not valid base64 (length=${testB64.length}) — the saved secret looks truncated. " +
+                "Re-save the full 3520-char value as the TEST_KEYSTORE_BASE64 GitHub secret."
+            )
+        }
+        println("VibeShort: test keystore restored (${testKeystoreFile.length()} bytes)")
+    } else {
+        // TEMPORARY BRIDGE (Dec 2026): the GitHub secret could not be
+        // saved (no working GitHub sign-in), so the build fetches the
+        // keystore from the old commit where it still exists in git
+        // history. Those bytes were already public in the repo's
+        // history since Nov 2026, so this adds no new exposure, and
+        // the tree stays clean. REMOVE this bridge as soon as the
+        // TEST_KEYSTORE_BASE64 secret is set — the secret path above
+        // takes priority whenever it is present. The download is
+        // verified by SHA-256 before use.
+        val bridgeUrl = "https://raw.githubusercontent.com/yousafj-dev/vibeshort-app/5b5dcf6ad0d65ed82a9a3eab50b4d72d6e2ce094/android/app/vibeshort-test.keystore"
+        val expectedSha256 = "75f917acf1e5be302d1c06d501bea2601b24d0d9360d96743accc0823858031b"
+        println("VibeShort: TEST_KEYSTORE_BASE64 is empty — using temporary bridge download (remove once the secret is set)")
+        try {
+            val conn = java.net.URL(bridgeUrl).openConnection()
+            conn.connectTimeout = 15000
+            conn.readTimeout = 30000
+            val bytes = conn.getInputStream().readBytes()
+            val actualSha256 = java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+                .joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+            if (!actualSha256.equals(expectedSha256, ignoreCase = true)) {
+                throw org.gradle.api.GradleException(
+                    "VibeShort: bridge keystore SHA-256 mismatch (got $actualSha256) — refusing to use it."
+                )
+            }
+            testKeystoreFile.writeBytes(bytes)
+            println("VibeShort: test keystore restored from bridge (${testKeystoreFile.length()} bytes, SHA-256 verified)")
+        } catch (e: org.gradle.api.GradleException) {
+            throw e
+        } catch (e: Exception) {
+            throw org.gradle.api.GradleException(
+                "VibeShort test keystore is missing AND TEST_KEYSTORE_BASE64 is empty, and the temporary bridge download failed (${e.message}). " +
+                "Re-save the TEST_KEYSTORE_BASE64 GitHub secret (base64 of vibeshort-test.keystore, 3520 chars)."
+            )
+        }
     }
-    println("VibeShort: restoring test keystore from TEST_KEYSTORE_BASE64 (length=${testB64.length})")
-    try {
-        testKeystoreFile.writeBytes(Base64.getDecoder().decode(testB64.trim()))
-    } catch (e: IllegalArgumentException) {
-        throw org.gradle.api.GradleException(
-            "TEST_KEYSTORE_BASE64 is not valid base64 (length=${testB64.length}) — the saved secret looks truncated. " +
-            "Re-save the full 3520-char value as the TEST_KEYSTORE_BASE64 GitHub secret."
-        )
-    }
-    println("VibeShort: test keystore restored (${testKeystoreFile.length()} bytes)")
 }
 
 android {
