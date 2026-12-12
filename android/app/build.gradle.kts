@@ -1,4 +1,5 @@
 import java.io.FileInputStream
+import java.util.Base64
 import java.util.Properties
 
 plugins {
@@ -103,7 +104,7 @@ android {
                 val b64 = System.getenv("TEST_KEYSTORE_BASE64")
                 if (!b64.isNullOrBlank()) {
                     testKeystoreFile.writeBytes(
-                        java.util.Base64.getDecoder().decode(b64.trim())
+                        Base64.getDecoder().decode(b64.trim())
                     )
                 }
             }
