@@ -1,9 +1,9 @@
 name: Build VibeShort APK
 
-Push-based route: full Flutter source lives at the repo root.
-On every push to main, builds a release APK on GitHub's servers and
-publishes it as a Release so it can be downloaded as a plain .apk
-on a phone (no artifact/zip handling needed).
+# Push-based route: full Flutter source lives at the repo root.
+# On every push to main, builds a release APK on GitHub's servers and
+# publishes it as a Release so it can be downloaded as a plain .apk
+# on a phone (no artifact/zip handling needed).
 
 on:
   push:
