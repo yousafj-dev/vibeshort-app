@@ -5,6 +5,7 @@ import 'package:vibeshort/core/theme/app_theme.dart';
 import 'package:vibeshort/services/auth_service.dart';
 import 'package:vibeshort/services/firestore_service.dart';
 import 'package:vibeshort/services/storage_service.dart';
+import 'package:vibeshort/widgets/user_avatar.dart';
 
 /// Edit profile: photo (tap to change), display name, bio.
 class EditProfileScreen extends StatefulWidget {
@@ -117,17 +118,13 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
                       onTap: _busy ? null : _changePhoto,
                       child: Stack(
                         children: [
-                          CircleAvatar(
-                            onBackgroundImageError: (_, __) {},
+                          UserAvatar(
+                            photoUrl: _photoUrl,
                             radius: 52,
                             backgroundColor: AppTheme.card,
-                            backgroundImage: _photoUrl.isNotEmpty
-                                ? NetworkImage(_photoUrl)
-                                : null,
-                            child: _photoUrl.isEmpty
-                                ? Icon(Icons.person,
-                                    size: 52, color: AppTheme.muted)
-                                : null,
+                            icon: Icons.person,
+                            iconSize: 52,
+                            iconColor: AppTheme.muted,
                           ),
                           Positioned(
                             right: 0,

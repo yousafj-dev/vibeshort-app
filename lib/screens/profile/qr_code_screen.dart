@@ -3,6 +3,7 @@ import 'package:qr_flutter/qr_flutter.dart';
 import 'package:vibeshort/core/theme/app_theme.dart';
 import 'package:vibeshort/services/auth_service.dart';
 import 'package:vibeshort/services/firestore_service.dart';
+import 'package:vibeshort/widgets/user_avatar.dart';
 
 /// Your QR code (settings pack): encodes `vibeshort://user/{uid}`
 /// so another VibeShort user can reach this profile from the
@@ -51,21 +52,15 @@ class QrCodeScreen extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(height: 26),
-                  CircleAvatar(
-                    onBackgroundImageError: (_, __) {},
+                  UserAvatar(
+                    photoUrl: photo,
+                    name: name,
                     radius: 30,
                     backgroundColor: AppTheme.card,
-                    backgroundImage:
-                        photo.isNotEmpty ? NetworkImage(photo) : null,
-                    child: photo.isEmpty
-                        ? Text(
-                            name.isNotEmpty ? name[0].toUpperCase() : '?',
-                            style: TextStyle(
-                                fontSize: 22,
-                                fontWeight: FontWeight.w800,
-                                color: AppTheme.text),
-                          )
-                        : null,
+                    textStyle: TextStyle(
+                        fontSize: 22,
+                        fontWeight: FontWeight.w800,
+                        color: AppTheme.text),
                   ),
                   const SizedBox(height: 10),
                   Text(

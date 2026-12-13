@@ -8,6 +8,7 @@ import 'package:vibeshort/services/firestore_service.dart';
 import 'package:vibeshort/screens/home/video_viewer_screen.dart';
 import 'package:vibeshort/screens/inbox/chat_screen.dart';
 import 'package:vibeshort/screens/profile/public_profile_screen.dart';
+import 'package:vibeshort/widgets/user_avatar.dart';
 
 /// Inbox tab (launch build): two sections matching the approved
 /// mockup — Messages (friend requests on top, then 1:1 chats)
@@ -343,21 +344,13 @@ class _InboxScreenState extends State<InboxScreen> {
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            CircleAvatar(
-              onBackgroundImageError: (_, __) {},
+            UserAvatar(
+              photoUrl: n.actorPhoto,
+              name: n.actorName,
               radius: 22,
               backgroundColor: AppTheme.accent2,
-              backgroundImage:
-                  n.actorPhoto.isNotEmpty ? NetworkImage(n.actorPhoto) : null,
-              child: n.actorPhoto.isEmpty
-                  ? Text(
-                      n.actorName.isNotEmpty
-                          ? n.actorName[0].toUpperCase()
-                          : '?',
-                      style: TextStyle(
-                          color: AppTheme.text, fontWeight: FontWeight.w700),
-                    )
-                  : null,
+              textStyle: TextStyle(
+                  color: AppTheme.text, fontWeight: FontWeight.w700),
             ),
             const SizedBox(width: 12),
             Expanded(
@@ -468,21 +461,16 @@ class _RequestRowState extends State<_RequestRow> {
           ),
           child: Row(
             children: [
-              CircleAvatar(
-                onBackgroundImageError: (_, __) {},
+              UserAvatar(
+                photoUrl: (p != null && p.photoUrl.isNotEmpty)
+                    ? p.photoUrl
+                    : '',
+                name: name,
                 radius: 23,
                 backgroundColor: AppTheme.accent2,
-                backgroundImage: (p != null && p.photoUrl.isNotEmpty)
-                    ? NetworkImage(p.photoUrl)
-                    : null,
-                child: (p == null || p.photoUrl.isEmpty)
-                    ? Text(
-                        name.isNotEmpty ? name[0].toUpperCase() : '?',
-                        style: TextStyle(
-                            color: AppTheme.text,
-                            fontWeight: FontWeight.w700),
-                      )
-                    : null,
+                textStyle: TextStyle(
+                    color: AppTheme.text,
+                    fontWeight: FontWeight.w700),
               ),
               const SizedBox(width: 10),
               Expanded(
@@ -570,21 +558,16 @@ class _ChatRow extends StatelessWidget {
                 const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
             child: Row(
               children: [
-                CircleAvatar(
-                  onBackgroundImageError: (_, __) {},
+                UserAvatar(
+                  photoUrl: (p != null && p.photoUrl.isNotEmpty)
+                      ? p.photoUrl
+                      : '',
+                  name: name,
                   radius: 24,
                   backgroundColor: AppTheme.accent2,
-                  backgroundImage: (p != null && p.photoUrl.isNotEmpty)
-                      ? NetworkImage(p.photoUrl)
-                      : null,
-                  child: (p == null || p.photoUrl.isEmpty)
-                      ? Text(
-                          name.isNotEmpty ? name[0].toUpperCase() : '?',
-                          style: TextStyle(
-                              color: AppTheme.text,
-                              fontWeight: FontWeight.w700),
-                        )
-                      : null,
+                  textStyle: TextStyle(
+                      color: AppTheme.text,
+                      fontWeight: FontWeight.w700),
                 ),
                 const SizedBox(width: 12),
                 Expanded(

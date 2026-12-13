@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:vibeshort/core/theme/app_theme.dart';
 import 'package:vibeshort/models/vibe_user.dart';
 import 'package:vibeshort/screens/profile/public_profile_screen.dart';
+import 'package:vibeshort/widgets/user_avatar.dart';
 
 /// A simple user list (followers / following) opened by tapping
 /// a profile stat. Tapping a row opens that user's profile.
@@ -73,21 +74,13 @@ class UserListScreen extends StatelessWidget {
                     final u = list[i];
                     final name = u.displayOrFallback;
                     return ListTile(
-                      leading: CircleAvatar(
-                        onBackgroundImageError: (_, __) {},
+                      leading: UserAvatar(
+                        photoUrl: u.photoUrl,
+                        name: name,
                         backgroundColor: AppTheme.card,
-                        backgroundImage: u.photoUrl.isNotEmpty
-                            ? NetworkImage(u.photoUrl)
-                            : null,
-                        child: u.photoUrl.isEmpty
-                            ? Text(
-                                name.isNotEmpty
-                                    ? name[0].toUpperCase()
-                                    : '?',
-                                style: TextStyle(
-                                    color: AppTheme.text,
-                                    fontWeight: FontWeight.w700))
-                            : null,
+                        textStyle: TextStyle(
+                            color: AppTheme.text,
+                            fontWeight: FontWeight.w700),
                       ),
                       title: Text(name,
                           style: TextStyle(color: AppTheme.text)),

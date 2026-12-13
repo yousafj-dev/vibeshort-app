@@ -4,6 +4,7 @@ import 'package:vibeshort/models/vibe_user.dart';
 import 'package:vibeshort/services/auth_service.dart';
 import 'package:vibeshort/services/firestore_service.dart';
 import 'package:vibeshort/screens/admin/admin_common.dart';
+import 'package:vibeshort/widgets/user_avatar.dart';
 
 /// User management (blueprint Section 5): search accounts, see
 /// account status, suspend / restore with a recorded reason.
@@ -127,22 +128,14 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
         children: [
           Row(
             children: [
-              CircleAvatar(
-                onBackgroundImageError: (_, __) {},
+              UserAvatar(
+                photoUrl: u.photoUrl,
+                name: u.displayOrFallback,
                 radius: 22,
                 backgroundColor: AppTheme.bg,
-                backgroundImage:
-                    u.photoUrl.isNotEmpty ? NetworkImage(u.photoUrl) : null,
-                child: u.photoUrl.isEmpty
-                    ? Text(
-                        u.displayOrFallback.isNotEmpty
-                            ? u.displayOrFallback[0].toUpperCase()
-                            : '?',
-                        style: TextStyle(
-                            color: AppTheme.text,
-                            fontWeight: FontWeight.w800),
-                      )
-                    : null,
+                textStyle: TextStyle(
+                    color: AppTheme.text,
+                    fontWeight: FontWeight.w800),
               ),
               const SizedBox(width: 12),
               Expanded(

@@ -8,6 +8,7 @@ import 'package:vibeshort/screens/home/video_viewer_screen.dart';
 import 'package:vibeshort/screens/inbox/chat_screen.dart';
 import 'package:vibeshort/screens/profile/user_list_screen.dart';
 import 'package:vibeshort/widgets/report_sheet.dart';
+import 'package:vibeshort/widgets/user_avatar.dart';
 
 /// Public creator profile (Phase 1 basic): info, stats,
 /// Follow/Unfollow and their videos grid. Phase 4 adds the safety
@@ -80,22 +81,15 @@ class _PublicProfileScreenState extends State<PublicProfileScreen> {
                 children: [
                   const SizedBox(height: 12),
                   Center(
-                    child: CircleAvatar(
-                      onBackgroundImageError: (_, __) {},
+                    child: UserAvatar(
+                      photoUrl: profile.photoUrl,
+                      name: name,
                       radius: 46,
                       backgroundColor: AppTheme.card,
-                      backgroundImage: profile.photoUrl.isNotEmpty
-                          ? NetworkImage(profile.photoUrl)
-                          : null,
-                      child: profile.photoUrl.isEmpty
-                          ? Text(
-                              name.isNotEmpty ? name[0].toUpperCase() : '?',
-                              style: const TextStyle(
-                                  fontSize: 34,
-                                  fontWeight: FontWeight.w800,
-                                  color: Colors.white),
-                            )
-                          : null,
+                      textStyle: const TextStyle(
+                          fontSize: 34,
+                          fontWeight: FontWeight.w800,
+                          color: Colors.white),
                     ),
                   ),
                   const SizedBox(height: 12),

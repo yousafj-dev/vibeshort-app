@@ -6,6 +6,7 @@ import 'package:vibeshort/services/firestore_service.dart';
 import 'package:vibeshort/screens/discover/hashtag_videos_screen.dart';
 import 'package:vibeshort/screens/profile/public_profile_screen.dart';
 import 'package:vibeshort/widgets/video_grid.dart';
+import 'package:vibeshort/widgets/user_avatar.dart';
 
 /// Discover tab: search users & videos, plus trending hashtags.
 ///
@@ -211,17 +212,13 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
   Widget _userRow(VibeUser u) {
     final name = u.displayOrFallback;
     return ListTile(
-      leading: CircleAvatar(
-        onBackgroundImageError: (_, __) {},
+      leading: UserAvatar(
+        photoUrl: u.photoUrl,
+        name: name,
         radius: 22,
         backgroundColor: AppTheme.accent2,
-        backgroundImage:
-            u.photoUrl.isNotEmpty ? NetworkImage(u.photoUrl) : null,
-        child: u.photoUrl.isEmpty
-            ? Text(name.isNotEmpty ? name[0].toUpperCase() : '?',
-                style: TextStyle(
-                    color: AppTheme.text, fontWeight: FontWeight.w700))
-            : null,
+        textStyle: TextStyle(
+            color: AppTheme.text, fontWeight: FontWeight.w700),
       ),
       title: Text(name,
           style: TextStyle(

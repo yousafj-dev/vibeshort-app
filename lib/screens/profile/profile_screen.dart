@@ -10,6 +10,7 @@ import 'package:vibeshort/screens/profile/profile_menu_screen.dart';
 import 'package:vibeshort/screens/profile/settings_screen.dart';
 import 'package:vibeshort/screens/profile/user_list_screen.dart';
 import 'package:vibeshort/screens/wallet/wallet_screen.dart';
+import 'package:vibeshort/widgets/user_avatar.dart';
 import 'package:vibeshort/widgets/own_video_sheet.dart';
 
 /// Own profile: header (photo, name, @username, bio), stats
@@ -76,23 +77,15 @@ class ProfileScreen extends StatelessWidget {
                 children: [
                   const SizedBox(height: 12),
                   Center(
-                    child: CircleAvatar(
-                      onBackgroundImageError: (_, __) {},
+                    child: UserAvatar(
+                      photoUrl: photo,
+                      name: name,
                       radius: 46,
                       backgroundColor: AppTheme.card,
-                      backgroundImage:
-                          photo.isNotEmpty ? NetworkImage(photo) : null,
-                      child: photo.isEmpty
-                          ? Text(
-                              name.isNotEmpty
-                                  ? name[0].toUpperCase()
-                                  : '?',
-                              style: const TextStyle(
-                                  fontSize: 34,
-                                  fontWeight: FontWeight.w800,
-                                  color: Colors.white),
-                            )
-                          : null,
+                      textStyle: const TextStyle(
+                          fontSize: 34,
+                          fontWeight: FontWeight.w800,
+                          color: Colors.white),
                     ),
                   ),
                   const SizedBox(height: 12),

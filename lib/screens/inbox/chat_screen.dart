@@ -10,6 +10,7 @@ import 'package:vibeshort/services/auth_service.dart';
 import 'package:vibeshort/services/firestore_service.dart';
 import 'package:vibeshort/services/storage_service.dart';
 import 'package:vibeshort/widgets/report_sheet.dart';
+import 'package:vibeshort/widgets/user_avatar.dart';
 
 /// 1:1 chat screen (launch build). A chat only exists after a
 /// friend request was accepted — the service refuses sends
@@ -145,21 +146,16 @@ class _ChatScreenState extends State<ChatScreen> {
             final name = p?.displayOrFallback ?? 'user';
             return Row(
               children: [
-                CircleAvatar(
-                  onBackgroundImageError: (_, __) {},
+                UserAvatar(
+                  photoUrl: (p != null && p.photoUrl.isNotEmpty)
+                      ? p.photoUrl
+                      : '',
+                  name: name,
                   radius: 19,
                   backgroundColor: AppTheme.accent2,
-                  backgroundImage: (p != null && p.photoUrl.isNotEmpty)
-                      ? NetworkImage(p.photoUrl)
-                      : null,
-                  child: (p == null || p.photoUrl.isEmpty)
-                      ? Text(
-                          name.isNotEmpty ? name[0].toUpperCase() : '?',
-                          style: TextStyle(
-                              color: AppTheme.text,
-                              fontWeight: FontWeight.w700),
-                        )
-                      : null,
+                  textStyle: TextStyle(
+                      color: AppTheme.text,
+                      fontWeight: FontWeight.w700),
                 ),
                 const SizedBox(width: 10),
                 Expanded(

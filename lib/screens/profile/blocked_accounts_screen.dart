@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:vibeshort/core/theme/app_theme.dart';
 import 'package:vibeshort/models/vibe_user.dart';
 import 'package:vibeshort/services/firestore_service.dart';
+import 'package:vibeshort/widgets/user_avatar.dart';
 
 /// Blocked accounts (Settings → Privacy): everyone I blocked
 /// (Phase 4 blocking), each with an Unblock button. A blocked
@@ -53,17 +54,13 @@ class BlockedAccountsScreen extends StatelessWidget {
               final u = users[i];
               final name = u.displayOrFallback;
               return ListTile(
-                leading: CircleAvatar(
-                  onBackgroundImageError: (_, __) {},
+                leading: UserAvatar(
+                  photoUrl: u.photoUrl,
+                  name: name,
                   backgroundColor: AppTheme.card,
-                  backgroundImage:
-                      u.photoUrl.isNotEmpty ? NetworkImage(u.photoUrl) : null,
-                  child: u.photoUrl.isEmpty
-                      ? Text(name.isNotEmpty ? name[0].toUpperCase() : '?',
-                          style: TextStyle(
-                              color: AppTheme.text,
-                              fontWeight: FontWeight.w700))
-                      : null,
+                  textStyle: TextStyle(
+                      color: AppTheme.text,
+                      fontWeight: FontWeight.w700),
                 ),
                 title: Text(name,
                     style: TextStyle(color: AppTheme.text)),
