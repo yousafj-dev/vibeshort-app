@@ -71,6 +71,7 @@ val targetAbi: String? = when {
 
 // F1 restore (Dec 2026): the test keystore file was deleted from the
 // public repo. Restore it HERE — at the top level, before android {}
+// Bridge removed 13 Dec 2026 — restore is secret-only now.
 // configures any signing config — so it runs no matter which signing
 // config the build picks. (Run #143 failed because the restore lived
 // only inside the "test" signing config and the file was never
