@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math';
 
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:vibeshort/core/theme/app_theme.dart';
@@ -377,6 +378,36 @@ class _FeedPaneState extends State<_FeedPane> {
 
   final Random _rng = Random();
 
+  /// For You pagination (F7): one-time cursor pages, newest
+  /// first, 15 per page. The Following pane does not use these —
+  /// it keeps its live stream.
+  static const int _forYouPageSize = 15;
+
+  /// How many videos from the end trigger the next page load.
+  static const int _forYouPrefetchDistance = 3;
+
+  /// Cursor = last raw doc of the last loaded page; null until
+  /// page 1 lands. [_forYouHasMore] false means the query
+  /// returned a short page, so there is nothing left to load.
+  DocumentSnapshot<Object?>? _forYouCursor;
+  bool _forYouHasMore = true;
+
+  /// A page load in flight; [_forYouFirstLoad] is true until
+  /// page 1 lands (success or failure). [_forYouError] holds a
+  /// first-page failure for the connection-error UI.
+  /// [_forYouGeneration] guards against a stale page load
+  /// landing after a refresh reset it.
+  bool _forYouLoading = false;
+  bool _forYouFirstLoad = true;
+  Object? _forYouError;
+  int _forYouGeneration = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    if (!widget.followingOnly) _loadForYouPage();
+  }
+
   /// For You session order (test-apk-17): the shuffled order the
   /// pager actually renders. Null until the session's first
   /// snapshot lands (and again right after a refresh, until the
@@ -391,29 +422,78 @@ class _FeedPaneState extends State<_FeedPane> {
   Future<void> refresh() async {
     if (!mounted) return;
     widget.onRefreshStarted?.call();
-    setState(() {
-      _tick++;
-      // Test-apk-17: dropping the session order makes the fresh
-      // snapshot reshuffle — a refresh always brings new videos,
-      // never just the same list reloaded.
-      _sessionOrder = null;
-    });
+    if (widget.followingOnly) {
+      setState(() {
+        _tick++;
+        // Test-apk-17: dropping the session order makes the fresh
+        // snapshot reshuffle — a refresh always brings new videos,
+        // never just the same list reloaded.
+        _sessionOrder = null;
+      });
+    } else {
+      // For You (F7): reset pagination and reload page 1; the
+      // tick bump re-keys the pager so it restarts at the
+      // first video.
+      setState(() => _tick++);
+      await _loadForYouPage(reset: true);
+    }
     // Brief beat so the reload (and its spinner) is perceptible —
     // the fresh stream snapshot follows immediately after.
     await Future<void>.delayed(const Duration(milliseconds: 600));
     if (mounted) widget.onRefreshed?.call();
   }
 
-  /// Turns a raw stream snapshot (newest first) into the For You
-  /// session order. First snapshot of a session: shuffle, then
-  /// apply the different-opener rule — if the shuffle would open
-  /// on the same video as last session (PrefsService) and the
-  /// pool has an alternative, swap the opener with the next
-  /// different video — and record the new opener for next time.
-  List<VibeVideo> _applySessionOrder(List<VibeVideo> snapshot) {
+  /// Loads the next For You page (F7). With [reset], discards
+  /// everything and loads page 1 (manual refresh). Guarded
+  /// against double-loads and against loading past the end; a
+  /// reset bumps the generation so a stale in-flight page
+  /// landing afterwards is ignored instead of appended.
+  Future<void> _loadForYouPage({bool reset = false}) async {
+    if (_forYouLoading && !reset) return;
+    final generation = reset ? ++_forYouGeneration : _forYouGeneration;
+    if (reset) {
+      _forYouCursor = null;
+      _forYouHasMore = true;
+      _sessionOrder = null;
+      _forYouError = null;
+      _forYouFirstLoad = true;
+    }
+    _forYouLoading = true;
+    try {
+      final page = await FirestoreService.instance.videoFeedPage(
+        limit: _forYouPageSize,
+        startAfter: _forYouCursor,
+      );
+      if (!mounted || generation != _forYouGeneration) return;
+      _forYouCursor = page.lastDoc;
+      _forYouHasMore = page.hasMore;
+      _mergeForYouPage(page.videos);
+    } catch (e) {
+      debugPrint('For You page load failed: $e');
+      if (!mounted || generation != _forYouGeneration) return;
+      // Only a first-page failure is an error screen; a later
+      // page failing just leaves the loaded videos in place
+      // (the next swipe near the end retries the load).
+      if (_forYouFirstLoad) _forYouError = e;
+    }
+    if (!mounted) return;
+    setState(() {
+      _forYouLoading = false;
+      _forYouFirstLoad = false;
+    });
+  }
+
+  /// Merges one newly loaded For You page into the session
+  /// order (F7). First page: shuffle once, with the
+  /// different-opener rule (test-apk-17) — if the shuffle would
+  /// open on the same video as last session and the page has an
+  /// alternative, swap the opener. Later pages: append unseen
+  /// videos in query (newest-first) order, so the order the
+  /// user already scrolled through never reshuffles.
+  void _mergeForYouPage(List<VibeVideo> page) {
     final order = _sessionOrder;
     if (order == null) {
-      final shuffled = List<VibeVideo>.of(snapshot)..shuffle(_rng);
+      final shuffled = List<VibeVideo>.of(page)..shuffle(_rng);
       if (shuffled.length > 1) {
         final lastFirst = PrefsService.lastFeedFirstId;
         if (lastFirst != null && shuffled.first.id == lastFirst) {
@@ -431,30 +511,27 @@ class _FeedPaneState extends State<_FeedPane> {
           shuffled.first.id != PrefsService.lastFeedFirstId) {
         PrefsService.setLastFeedFirstId(shuffled.first.id);
       }
-      return shuffled;
+      return;
     }
-    // Reconcile: keep the session order stable across snapshots.
-    final byId = <String, VibeVideo>{for (final v in snapshot) v.id: v};
-    final kept = <VibeVideo>[];
-    final seen = <String>{};
-    for (final old in order) {
-      final fresh = byId[old.id];
-      if (fresh != null && seen.add(old.id)) kept.add(fresh);
+    final seen = <String>{for (final v in order) v.id};
+    for (final v in page) {
+      if (seen.add(v.id)) order.add(v);
     }
-    for (final v in snapshot) {
-      if (seen.add(v.id)) kept.add(v);
-    }
-    _sessionOrder = kept;
-    return kept;
   }
 
   @override
   Widget build(BuildContext context) {
+    if (widget.followingOnly) return _buildFollowingPane();
+    return _buildForYouPane();
+  }
+
+  /// Following pane: unchanged — a live stream of the creators
+  /// I follow, newest first, rendered as-is.
+  Widget _buildFollowingPane() {
     final fs = FirestoreService.instance;
-    final followingOnly = widget.followingOnly;
     return StreamBuilder<List<VibeVideo>>(
-      key: ValueKey('pane_${followingOnly}_$_tick'),
-      stream: followingOnly ? fs.followingFeed() : fs.videoFeed(),
+      key: ValueKey('pane_true_$_tick'),
+      stream: fs.followingFeed(),
       builder: (context, snap) {
         if (snap.connectionState == ConnectionState.waiting) {
           return Center(
@@ -464,78 +541,15 @@ class _FeedPaneState extends State<_FeedPane> {
           // A stream error (usually a dropped connection) is
           // NOT an empty feed: never show "No videos yet" for
           // it (audit fix, Nov 24).
-          return Center(
-            child: Padding(
-              padding: const EdgeInsets.all(32),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(Icons.wifi_off, size: 56, color: AppTheme.muted),
-                  const SizedBox(height: 14),
-                  Text(
-                    'Connection problem',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                        color: AppTheme.text,
-                        fontSize: 18,
-                        fontWeight: FontWeight.w700),
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    'Check your internet connection, then pull down to try again.',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(color: AppTheme.muted),
-                  ),
-                ],
-              ),
-            ),
-          );
+          return _buildConnectionError();
         }
         final pool = snap.data ?? const <VibeVideo>[];
         if (pool.isEmpty) {
-          return Center(
-            child: Padding(
-              padding: const EdgeInsets.all(32),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    followingOnly
-                        ? Icons.people_outline
-                        : Icons.video_library_outlined,
-                    size: 56,
-                    color: AppTheme.muted,
-                  ),
-                  const SizedBox(height: 14),
-                  Text(
-                    followingOnly
-                        ? 'Follow creators to see their videos here'
-                        : 'No videos yet',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                        color: AppTheme.text,
-                        fontSize: 18,
-                        fontWeight: FontWeight.w700),
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    followingOnly
-                        ? 'Tap a creator\'s avatar in the feed and hit Follow.'
-                        : 'Tap the + button below to post the first video.',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(color: AppTheme.muted),
-                  ),
-                ],
-              ),
-            ),
-          );
+          return _buildEmptyFeed(followingOnly: true);
         }
-        // For You renders the shuffled session order; Following
-        // renders the stream's newest-first order untouched.
-        final videos = followingOnly ? pool : _applySessionOrder(pool);
         return PagedVideoFeed(
-          key: ValueKey('feed_${followingOnly}_$_tick'),
-          videos: videos,
+          key: ValueKey('feed_true_$_tick'),
+          videos: pool,
           onRefresh: refresh,
           hostVisible: widget.hostVisible,
           // AdMob interstitial cadence: every settled video
@@ -544,6 +558,159 @@ class _FeedPaneState extends State<_FeedPane> {
           onVideoChanged: AdService.instance.onFeedVideoChanged,
         );
       },
+    );
+  }
+
+  /// For You pane (F7): paged one-time loads, not a live stream.
+  /// First load → spinner; first-page failure → connection
+  /// error; empty → "No videos yet"; otherwise the pager, with
+  /// the next page prefetched when the user gets within
+  /// [_forYouPrefetchDistance] of the end.
+  Widget _buildForYouPane() {
+    if (_forYouFirstLoad && _sessionOrder == null) {
+      if (_forYouError != null) return _buildConnectionError();
+      return Center(
+          child: CircularProgressIndicator(color: AppTheme.accent));
+    }
+    final videos = _sessionOrder ?? const <VibeVideo>[];
+    if (videos.isEmpty) {
+      if (_forYouError != null) return _buildConnectionError();
+      return _buildEmptyFeed(followingOnly: false);
+    }
+    final feed = PagedVideoFeed(
+      key: ValueKey('feed_false_$_tick'),
+      videos: videos,
+      onRefresh: refresh,
+      hostVisible: widget.hostVisible,
+      // AdMob interstitial cadence: every settled video
+      // change in the home feed counts toward the next
+      // full-screen ad (see AdService for the guards).
+      onVideoChanged: AdService.instance.onFeedVideoChanged,
+      onPageChanged: (i) {
+        if (_forYouHasMore &&
+            i >= videos.length - _forYouPrefetchDistance) {
+          _loadForYouPage();
+        }
+      },
+    );
+    // While the next page loads, a small pill at the bottom says
+    // more videos are on the way — the pager otherwise just
+    // stops at the last loaded video until they land.
+    if (!_forYouLoading || !_forYouHasMore) return feed;
+    return Stack(
+      children: [
+        feed,
+        Positioned(
+          left: 0,
+          right: 0,
+          bottom: 12,
+          child: Center(
+            child: Container(
+              padding:
+                  const EdgeInsets.symmetric(horizontal: 13, vertical: 7),
+              decoration: BoxDecoration(
+                color: Colors.black54,
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(color: Colors.white24),
+              ),
+              child: const Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2.2,
+                      color: Colors.white,
+                    ),
+                  ),
+                  SizedBox(width: 7),
+                  Text(
+                    'Loading more videos…',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// Connection-error UI (audit fix, Nov 24): a stream/page
+  /// error is NOT an empty feed — never show "No videos yet"
+  /// for it.
+  Widget _buildConnectionError() {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(32),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.wifi_off, size: 56, color: AppTheme.muted),
+            const SizedBox(height: 14),
+            Text(
+              'Connection problem',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                  color: AppTheme.text,
+                  fontSize: 18,
+                  fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Check your internet connection, then pull down to try again.',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: AppTheme.muted),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Empty-feed UI for one pane.
+  Widget _buildEmptyFeed({required bool followingOnly}) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(32),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              followingOnly
+                  ? Icons.people_outline
+                  : Icons.video_library_outlined,
+              size: 56,
+              color: AppTheme.muted,
+            ),
+            const SizedBox(height: 14),
+            Text(
+              followingOnly
+                  ? 'Follow creators to see their videos here'
+                  : 'No videos yet',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                  color: AppTheme.text,
+                  fontSize: 18,
+                  fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              followingOnly
+                  ? 'Tap a creator\'s avatar in the feed and hit Follow.'
+                  : 'Tap the + button below to post the first video.',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: AppTheme.muted),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

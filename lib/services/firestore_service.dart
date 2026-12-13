@@ -12,6 +12,26 @@ import 'package:vibeshort/models/vibe_comment.dart';
 import 'package:vibeshort/services/auth_service.dart';
 import 'package:vibeshort/services/prefs_service.dart';
 
+/// One page of the For You feed (F7): the visible videos, the
+/// cursor for the next page, and whether more pages exist.
+class VideoFeedPage {
+  final List<VibeVideo> videos;
+
+  /// Last RAW document of the page — the cursor for the next
+  /// page. Null when the page is empty.
+  final DocumentSnapshot<Object?>? lastDoc;
+
+  /// True when the query returned a full page (so another page
+  /// may exist). A short page means the end of the feed.
+  final bool hasMore;
+
+  const VideoFeedPage({
+    required this.videos,
+    required this.lastDoc,
+    required this.hasMore,
+  });
+}
+
 /// Firestore access for VibeShort. All collections are namespaced
 /// (`vibeshort_users`, `vibeshort_videos`) inside the shared
 /// quizistan-academy Firebase project.
@@ -222,6 +242,38 @@ class FirestoreService {
       debugPrint('videoFeed failed: $e');
       return Stream.value(const []);
     }
+  }
+
+  /// One page of the For You feed, newest first, via a document
+  /// cursor (F7). One-time read — unlike [videoFeed], this is
+  /// NOT a live stream: cursor pagination and a live stream
+  /// cannot share one query without re-reading every earlier
+  /// page on each update. New videos arrive on a manual refresh
+  /// (pull-down / Home re-tap), which re-runs page 1.
+  ///
+  /// The cursor is the last RAW document of the previous page
+  /// (not the last visible video): visibility filtering happens
+  /// client-side ([_isVisible]), so a page can hold fewer than
+  /// [limit] visible videos while more pages still exist.
+  /// [hasMore] is true when the query returned a full page.
+  /// Throws on a failed read (offline) so the caller can show
+  /// a connection error instead of an empty feed.
+  Future<VideoFeedPage> videoFeedPage({
+    int limit = 15,
+    DocumentSnapshot<Object?>? startAfter,
+  }) async {
+    _ensureBlockedCache();
+    _ensurePrivacyCaches();
+    var q = _videos.orderBy('createdAt', descending: true).limit(limit);
+    if (startAfter != null) q = q.startAfterDocument(startAfter);
+    final snap = await q.get();
+    final videos =
+        snap.docs.map(VibeVideo.fromDoc).where(_isVisible).toList();
+    return VideoFeedPage(
+      videos: videos,
+      lastDoc: snap.docs.isEmpty ? null : snap.docs.last,
+      hasMore: snap.docs.length == limit,
+    );
   }
 
   /// Whether [v] may appear in a feed for the signed-in user:

@@ -47,6 +47,12 @@ class PagedVideoFeed extends StatefulWidget {
   /// interstitial cadence; null in the standalone viewer.
   final VoidCallback? onVideoChanged;
 
+  /// Called whenever the pager settles on a (different) video,
+  /// with the new page index. The home feed uses it to
+  /// prefetch the next feed page before the user reaches the
+  /// end (F7); null in the standalone viewer.
+  final void Function(int index)? onPageChanged;
+
   const PagedVideoFeed({
     super.key,
     required this.videos,
@@ -54,6 +60,7 @@ class PagedVideoFeed extends StatefulWidget {
     this.onRefresh,
     this.hostVisible,
     this.onVideoChanged,
+    this.onPageChanged,
   });
 
   @override
@@ -149,6 +156,7 @@ class _PagedVideoFeedState extends State<PagedVideoFeed> {
           if (i != 0) _pullPx = 0;
         });
         widget.onVideoChanged?.call();
+        widget.onPageChanged?.call(i);
       },
       itemBuilder: (context, i) => VideoCard(
         key: ValueKey(videos[i].id),
