@@ -753,7 +753,7 @@ class AuthService extends ChangeNotifier {
   /// live probe, Dec 2026). The cert value is the release
   /// keystore's SHA-1 fingerprint — a public app identity,
   /// not a secret.
-  static const String _restPackage = 'com.vibeshort.app';
+  static const String _restPackage = 'com.vibeshort.pk';
   static const String _restCertSha1 =
       '618389DAED7A51D942A3582619338A5220D6E316';
   static const String _restApiKey = 'AIzaSyDh2Hx5CP_XI80d3NCtjkf5lD1zi71Gpz8';
