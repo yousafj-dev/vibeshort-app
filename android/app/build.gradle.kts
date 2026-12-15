@@ -102,7 +102,7 @@ if (!testKeystoreFile.exists() && !hasUploadKey) {
 
 android {
     namespace = "com.vibeshort.pk"
-    compileSdk = flutter.compileSdkVersion
+    compileSdk = 36
     // NDK not required: pure-Dart app with no native code.
 
     compileOptions {
@@ -149,7 +149,7 @@ android {
     defaultConfig {
         applicationId = "com.vibeshort.pk"
         minSdk = 24
-        targetSdk = flutter.targetSdkVersion
+        targetSdk = 36
         versionCode = flutter.versionCode
         versionName = flutter.versionName
 
