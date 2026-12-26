@@ -6,3 +6,10 @@ build/
 # Signing secrets — never commit.
 *.keystore
 key.properties
+
+# Security hygiene (26 Dec 2026)
+hidden_files/
+.env
+.env.*
+!.env.example
+*.jks
