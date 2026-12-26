@@ -27,6 +27,20 @@ rules_version = '2';
 //  * vibeshort_users is readable by any signed-in user (referral-code
 //    lookup, profile screens and the admin panel require it), so the
 //    email field on profile docs is visible to any signed-in user.
+//  * Coin credits (26 Dec 2026 hardening): rules bound every credit
+//    type to its deterministic doc id + a +/-1 day window around the
+//    Pakistan date, so the most a forged client can mint is the
+//    legit daily ceiling (check-in Rs 1 + watch Rs 5 per day, one
+//    referral pair per account). Rules still cannot prove a video
+//    was really watched — that needs App Check / a Cloud Function.
+//    DEPLOY ORDER: the watch slot-id pattern and the referral
+//    doc-id == uid rule need the matching app build in testers'
+//    hands FIRST; publishing these rules before that update stops
+//    watch-reward earning and new referral recording on the old
+//    build (check-in, referral qualification and withdrawals keep
+//    working on the old build). Legacy random-id referral docs
+//    created before this change can still qualify once each —
+//    check for duplicate referred_user_id docs before publishing.
 
 service cloud.firestore {
   match /databases/{database}/documents {
@@ -101,6 +115,101 @@ service cloud.firestore {
         || (t == 'referral_inviter' && a > 0 && a <= 10)
         || (t == 'referral_welcome' && a > 0 && a <= 5)
         || (t == 'withdrawal' && a < 0);
+    }
+
+    // ---- coin-minting hardening (26 Dec 2026) ----
+    // Amount caps alone did not stop minting: a forged client could
+    // create unlimited capped credits under random doc ids. Every
+    // credit now has to land on its ONE deterministic doc id (the
+    // app already writes these ids), and day-keyed ids must name a
+    // day within +/-1 day of today in Pakistan time (UTC+5; the
+    // window absorbs device timezones/clock skew near midnight —
+    // it cannot multiply earnings, because each calendar day's id
+    // can still be created only once, ever). Ledger docs are
+    // create-only (update is admin status-flip, delete is denied),
+    // so a deterministic id is a hard once-only guarantee.
+    function pad2(n) {
+      return n < 10 ? '0' + string(n) : string(n);
+    }
+
+    function dayKeyOf(t) {
+      return string(t.year()) + pad2(t.month()) + pad2(t.day());
+    }
+
+    // Pakistan calendar day (yyyymmdd) offset by whole days.
+    // request.time is UTC; +5h shifts it to Asia/Karachi.
+    function pktDay(offsetDays) {
+      return dayKeyOf(request.time + duration.value(5 + offsetDays * 24, 'h'));
+    }
+
+    function isRecentDay(day) {
+      return day in [pktDay(-1), pktDay(0), pktDay(1)];
+    }
+
+    // Regex alternation of the same +/-1 day window, for doc ids
+    // that embed the day (checkin / watch slot ids).
+    function recentDayPattern() {
+      return '(' + pktDay(-1) + '|' + pktDay(0) + '|' + pktDay(1) + ')';
+    }
+
+    // Fields every ledger entry the app writes must carry, exactly:
+    // no extra junk fields, PKR only, and created_at must be the
+    // server timestamp (== request.time) — no backdating or
+    // future-dating a credit.
+    function isWellFormedTx() {
+      let d = request.resource.data;
+      return d.keys().hasOnly(['user_id', 'type', 'amount', 'currency',
+              'status', 'idempotency_key', 'reference', 'created_at'])
+        && d.get('currency', '') == 'PKR'
+        && (d.get('amount', 0) is number)
+        && d.get('created_at', null) == request.time;
+    }
+
+    // A referral credit (welcome for the referred user, inviter for
+    // the referrer) is valid only when: its doc id is
+    // {prefix}{referralId}, the referral doc exists, the CALLER is
+    // the referred user, the credited user matches the referral's
+    // parties, and the referral ends this write 'qualified' (the
+    // app flips it in the same transaction; getAfter sees that).
+    // One referral doc can therefore pay each side at most once.
+    function isValidReferralCredit(txId, prefix) {
+      let d = request.resource.data;
+      let refId = d.get('reference', '');
+      let refPath = /databases/$(database)/documents/vibeshort_referrals/$(refId);
+      return refId != ''
+        && txId == prefix + refId
+        && d.get('idempotency_key', '') == txId
+        && exists(refPath)
+        && get(refPath).data.get('referred_user_id', '') == request.auth.uid
+        && getAfter(refPath).data.get('qualification_status', '') == 'qualified'
+        && (prefix == 'refwel_'
+          ? d.get('user_id', '') == request.auth.uid
+          : d.get('user_id', '') == get(refPath).data.get('referrer_id', '')
+            && d.get('user_id', '') != request.auth.uid);
+    }
+
+    // A withdrawal hold is valid only tied to its request doc: the
+    // request must exist after this batch, belong to the caller,
+    // still be pending_review, carry the exact opposite amount and
+    // the same idempotency key. A forged tiny hold can no longer
+    // front a large payout request. (Rules cannot sum the ledger,
+    // so balance sufficiency is verified at approval time in the
+    // admin panel — see vibeshort-admin/lib/admin.ts.)
+    function isValidWithdrawalHold() {
+      let d = request.resource.data;
+      let reqId = d.get('reference', '');
+      let reqPath = /databases/$(database)/documents/vibeshort_withdrawal_requests/$(reqId);
+      return d.get('status', '') == 'pending'
+        && d.get('amount', 0) <= -500
+        && d.get('amount', 0) >= -100000
+        && d.get('idempotency_key', '') != ''
+        && reqId != ''
+        && existsAfter(reqPath)
+        && getAfter(reqPath).data.get('user_id', '') == request.auth.uid
+        && getAfter(reqPath).data.get('status', '') == 'pending_review'
+        && getAfter(reqPath).data.get('amount', 0) == -d.get('amount', 0)
+        && getAfter(reqPath).data.get('idempotency_key', '')
+            == d.get('idempotency_key', '');
     }
 
     // Notification targets must be real: like/comment go to the video
@@ -250,27 +359,48 @@ service cloud.firestore {
       // its read leaks nothing.
       allow read: if resource == null
         || isOwner(resource.data, 'user_id') || isAdmin();
-      // Owner's own entries: withdrawal hold ('pending', negative
-      // amount) or coin credits ('available', positive amount).
-      // Plus the ONE cross-user write the app performs: the referral
-      // inviter's +100 credit, created by the REFERRED user inside
-      // the qualification transaction. It is tied to the referral doc
-      // (doc id refinv_{referralId}, reference == referralId) whose
-      // referrer_id must be the credited user and whose
-      // referred_user_id must be the caller.
-      allow create: if (isOwner(request.resource.data, 'user_id')
-          && request.resource.data.get('status', '') in ['pending', 'available']
-          && request.resource.data.get('type', '') in ['withdrawal', 'daily_checkin',
-              'watch_reward', 'referral_inviter', 'referral_welcome']
-          && (request.resource.data.get('amount', 0) is number)
-          && isValidCreditAmount())
-        || (request.resource.data.get('type', '') == 'referral_inviter'
-          && request.resource.data.get('status', '') == 'available'
-          && isValidCreditAmount()
-          && txId == 'refinv_' + request.resource.data.get('reference', '')
-          && exists(/databases/$(database)/documents/vibeshort_referrals/$(request.resource.data.get('reference', '')))
-          && get(/databases/$(database)/documents/vibeshort_referrals/$(request.resource.data.get('reference', ''))).data.get('referrer_id', '') == request.resource.data.get('user_id', '')
-          && get(/databases/$(database)/documents/vibeshort_referrals/$(request.resource.data.get('reference', ''))).data.get('referred_user_id', '') == request.auth.uid);
+      // Create is split by type; there is NO generic owner-credit
+      // path any more (that was the minting hole: unlimited capped
+      // credits under random ids, including self-credited
+      // referral_inviter). Each type must use its deterministic
+      // doc id, so it can be created at most once per day / per
+      // referral / per slot:
+      //   daily_checkin    checkin_{uid}_{yyyymmdd}   (recent day)
+      //   watch_reward     watch_{uid}_{yyyymmdd}_{slot 1-25}
+      //                    (25 slots x Rs 0.20 = the Rs 5/day cap;
+      //                    reference carries the video id)
+      //   referral_welcome refwel_{referralId}  (see helper)
+      //   referral_inviter refinv_{referralId}  (see helper; the
+      //                    ONE cross-user write, by the referred
+      //                    user inside the qualification transaction)
+      //   withdrawal       random id, but tied to its request doc
+      //                    with matching amount/owner/key (helper)
+      allow create: if isSignedIn()
+        && isWellFormedTx()
+        && isValidCreditAmount()
+        && ((request.resource.data.get('type', '') == 'daily_checkin'
+              && request.resource.data.get('status', '') == 'available'
+              && isOwner(request.resource.data, 'user_id')
+              && request.resource.data.get('idempotency_key', '') == txId
+              && txId.matches('^checkin_' + request.auth.uid + '_'
+                  + recentDayPattern() + '$'))
+          || (request.resource.data.get('type', '') == 'watch_reward'
+              && request.resource.data.get('status', '') == 'available'
+              && isOwner(request.resource.data, 'user_id')
+              && request.resource.data.get('idempotency_key', '') == txId
+              && request.resource.data.get('reference', '') != ''
+              && request.resource.data.get('reference', '').size() <= 128
+              && txId.matches('^watch_' + request.auth.uid + '_'
+                  + recentDayPattern() + '_([1-9]|1[0-9]|2[0-5])$'))
+          || (request.resource.data.get('type', '') == 'referral_welcome'
+              && request.resource.data.get('status', '') == 'available'
+              && isValidReferralCredit(txId, 'refwel_'))
+          || (request.resource.data.get('type', '') == 'referral_inviter'
+              && request.resource.data.get('status', '') == 'available'
+              && isValidReferralCredit(txId, 'refinv_'))
+          || (request.resource.data.get('type', '') == 'withdrawal'
+              && isOwner(request.resource.data, 'user_id')
+              && isValidWithdrawalHold()));
       // Admin only: flip a pending withdrawal hold to paid/rejected.
       allow update: if isAdmin()
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
@@ -286,12 +416,29 @@ service cloud.firestore {
       allow read: if isOwner(resource.data, 'user_id') || isAdmin();
       // Owner submits with status 'pending_review' only. Amount is
       // in PKR; the minimum withdrawal is Rs 500 (the client checks
-      // the same — rules are the guarantee).
+      // the same — rules are the guarantee). The Rs 100,000 ceiling
+      // is a sanity bound only (legit earning is ~Rs 6/day); the
+      // matching ledger hold must carry the exact opposite amount
+      // (isValidWithdrawalHold) and approval re-verifies balance.
       allow create: if isOwner(request.resource.data, 'user_id')
+        && request.resource.data.keys().hasOnly(['user_id', 'amount',
+            'currency', 'payout_method', 'payout_account',
+            'payout_account_title', 'status', 'idempotency_key',
+            'reviewed_at', 'created_at'])
         && request.resource.data.get('status', '') == 'pending_review'
+        && request.resource.data.get('currency', '') == 'PKR'
         && (request.resource.data.get('amount', 0) is number)
         && request.resource.data.get('amount', 0) >= 500
-        && request.resource.data.get('idempotency_key', '') != '';
+        && request.resource.data.get('amount', 0) <= 100000
+        && request.resource.data.get('idempotency_key', '') != ''
+        && request.resource.data.get('payout_method', '') != ''
+        && request.resource.data.get('payout_method', '').size() <= 32
+        && request.resource.data.get('payout_account', '') != ''
+        && request.resource.data.get('payout_account', '').size() <= 64
+        && request.resource.data.get('payout_account_title', '') != ''
+        && request.resource.data.get('payout_account_title', '').size() <= 128
+        && request.resource.data.get('reviewed_at', null) == null
+        && request.resource.data.get('created_at', null) == request.time;
       // Admin only: pending_review -> paid / rejected.
       allow update: if isAdmin()
         && resource.data.get('status', '') == 'pending_review'
@@ -457,21 +604,36 @@ service cloud.firestore {
         || isOwner(resource.data, 'referred_user_id')
         || isAdmin();
       // Created by the NEW user (recordReferral), for someone else,
-      // starting 'pending'.
+      // starting 'pending'. Doc id MUST be the referred user's uid
+      // (26 Dec 2026): one account can only ever have ONE referral
+      // doc, so referral credits cannot be farmed by creating
+      // referral after referral naming an alt account as referrer.
+      // Needs the matching app build (recordReferral writes
+      // doc(newUid)); legacy random-id docs still qualify once.
       allow create: if isOwner(request.resource.data, 'referred_user_id')
+        && referralId == request.auth.uid
+        && request.resource.data.keys().hasOnly(['referrer_id',
+            'referred_user_id', 'code', 'qualification_status',
+            'reward_transaction_id', 'created_at'])
+        && request.resource.data.get('referrer_id', '') != ''
         && request.resource.data.get('referrer_id', '') != request.auth.uid
-        && request.resource.data.get('qualification_status', '') == 'pending';
+        && request.resource.data.get('code', '') != ''
+        && request.resource.data.get('qualification_status', '') == 'pending'
+        && request.resource.data.get('reward_transaction_id', null) == null
+        && request.resource.data.get('created_at', null) == request.time;
       // Referred user: pending -> qualified on first completed watch
       // (qualification only). Admin: mark ineligible ('rejected').
       allow update: if (isOwner(resource.data, 'referred_user_id')
           && resource.data.get('qualification_status', '') == 'pending'
           && request.resource.data.diff(resource.data).affectedKeys()
               .hasOnly(['qualification_status', 'reward_transaction_id', 'qualified_at'])
-          && request.resource.data.get('qualification_status', '') == 'qualified')
+          && request.resource.data.get('qualification_status', '') == 'qualified'
+          && request.resource.data.get('qualified_at', null) == request.time)
         || (isAdmin()
           && request.resource.data.diff(resource.data).affectedKeys()
               .hasOnly(['qualification_status', 'reviewed_by', 'reviewed_at'])
-          && request.resource.data.get('qualification_status', '') == 'rejected');
+          && request.resource.data.get('qualification_status', '') == 'rejected'
+          && request.resource.data.get('reviewed_at', null) == request.time);
       allow delete: if false;
     }
 
@@ -483,18 +645,39 @@ service cloud.firestore {
       // exist yet. A missing doc holds no data.
       allow read: if resource == null || isOwner(resource.data, 'user_id');
       // Doc id is {uid}_checkin_{yyyymmdd} or {uid}_watch_{yyyymmdd};
-      // a user can only ever poison their OWN claims. The running
-      // 'coins' total can never exceed the 50/day watch cap (check-in
-      // claims hold 10) — a forged higher total is refused.
+      // a user can only ever poison their OWN claims. Hardened
+      // 26 Dec 2026: the day must be recent (+/-1 day, Pakistan
+      // time — no pre-creating future claims), the kind must match
+      // the id, and the starting total is exact (check-in 10,
+      // first watch credit 2). The watch total can then only ever
+      // climb by exactly +2 per update up to the 50/day cap — it
+      // can no longer be reset downwards to re-open the cap.
       allow create: if isOwner(request.resource.data, 'user_id')
-        && (claimId == request.auth.uid + '_checkin_' + request.resource.data.get('day', '')
-          || claimId == request.auth.uid + '_watch_' + request.resource.data.get('day', ''))
-        && request.resource.data.get('coins', 0) <= 50;
-      // Watch-cap increments only (coins / updated_at).
+        && isRecentDay(request.resource.data.get('day', ''))
+        && ((request.resource.data.get('kind', '') == 'checkin'
+              && claimId == request.auth.uid + '_checkin_'
+                  + request.resource.data.get('day', '')
+              && request.resource.data.get('coins', 0) == 10
+              && request.resource.data.keys().hasOnly(['user_id',
+                  'kind', 'day', 'coins', 'created_at'])
+              && request.resource.data.get('created_at', null) == request.time)
+          || (request.resource.data.get('kind', '') == 'watch_cap'
+              && claimId == request.auth.uid + '_watch_'
+                  + request.resource.data.get('day', '')
+              && request.resource.data.get('coins', 0) == 2
+              && request.resource.data.keys().hasOnly(['user_id',
+                  'kind', 'day', 'coins', 'updated_at'])
+              && request.resource.data.get('updated_at', null) == request.time));
+      // Watch-cap increments only: exactly +2 coins, server time.
+      // Check-in claims are never updated.
       allow update: if isOwner(resource.data, 'user_id')
+        && resource.data.get('kind', '') == 'watch_cap'
         && request.resource.data.diff(resource.data).affectedKeys()
             .hasOnly(['coins', 'updated_at'])
-        && request.resource.data.get('coins', 0) <= 50;
+        && request.resource.data.get('coins', 0)
+            == resource.data.get('coins', 0) + 2
+        && request.resource.data.get('coins', 0) <= 50
+        && request.resource.data.get('updated_at', null) == request.time;
       allow delete: if false;
     }
 

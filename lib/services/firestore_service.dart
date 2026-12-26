@@ -1224,7 +1224,13 @@ class FirestoreService {
           .limit(1)
           .get();
       if (existing.docs.isNotEmpty) return false;
-      await _referrals.add({
+      // Doc id = the new user's uid (security hardening,
+      // 26 Dec 2026): one account can only ever have ONE referral
+      // doc, so referral rewards cannot be farmed by creating
+      // referral after referral. The Firestore rules enforce this
+      // id; the existing-referral check above keeps a retry from
+      // turning this set() into a denied update.
+      await _referrals.doc(newUid).set({
         'referrer_id': referrerId,
         'referred_user_id': newUid,
         'code': matchedCode,
@@ -1255,7 +1261,12 @@ class FirestoreService {
   //                                        watch coins so far)
   // Ledger doc ids are deterministic for the same reason:
   //   checkin_{uid}_{yyyyMMdd}
-  //   watch_{uid}_{yyyyMMdd}_{videoId}
+  //   watch_{uid}_{yyyyMMdd}_{slot}   (slot 1-25, security
+  //     hardening 26 Dec 2026: the old _{videoId} suffix let a
+  //     forged client mint unlimited watch credits under made-up
+  //     video ids; 25 slots x 2 coins is exactly the daily cap,
+  //     and the rules only accept slot ids. The video id now
+  //     rides in the entry's `reference` field.)
   //   refinv_{referralId} / refwel_{referralId}
   // ---------------------------------------------------------------
 
@@ -1461,11 +1472,26 @@ class FirestoreService {
   Future<void> _creditWatchReward(String uid, String videoId) async {
     final day = _dayKey();
     final capRef = _earnClaims.doc('${uid}_watch_$day');
-    final txRef = _transactions.doc('watch_${uid}_${day}_$videoId');
     try {
+      // One reward per video per day (the slot id below no longer
+      // carries the video id, so check the ledger reference).
+      // Best-effort: if this read fails, the daily slot ceiling
+      // in the rules still bounds the total.
+      try {
+        final sameVideo = await _transactions
+            .where('user_id', isEqualTo: uid)
+            .where('reference', isEqualTo: videoId)
+            .get();
+        final alreadyPaidToday = sameVideo.docs
+            .map(VibeTransaction.fromDoc)
+            .any((t) =>
+                t.type == CoinRules.typeWatchReward &&
+                _dayKey(t.createdAt) == day);
+        if (alreadyPaidToday) return;
+      } catch (e) {
+        debugPrint('_creditWatchReward video check failed: $e');
+      }
       final credited = await _dbSafe.runTransaction<bool>((tx) async {
-        final existing = await tx.get(txRef);
-        if (existing.exists) return false; // this video already paid today
         final capSnap = await tx.get(capRef);
         final capData = capSnap.data() as Map<String, dynamic>? ?? {};
         final soFar = (capData['coins'] as num?)?.toInt() ?? 0;
@@ -1473,6 +1499,25 @@ class FirestoreService {
             CoinRules.watchDailyCapCoins) {
           return false; // daily watch cap reached
         }
+        // Slot 1-25 for today (2 coins each = the 50/day cap).
+        // The rules only accept these ids, so no client can mint
+        // more than 25 watch credits a day. Skip slots that
+        // already exist (a forged/pre-created slot must not wedge
+        // earning for the rest of the day).
+        var slot = soFar ~/ CoinRules.watchRewardCoins + 1;
+        DocumentReference? txRef;
+        while (slot * CoinRules.watchRewardCoins <=
+            CoinRules.watchDailyCapCoins) {
+          final candidate =
+              _transactions.doc('watch_${uid}_${day}_$slot');
+          final existing = await tx.get(candidate);
+          if (!existing.exists) {
+            txRef = candidate;
+            break;
+          }
+          slot++;
+        }
+        if (txRef == null) return false; // all of today's slots used
         tx.set(
           capRef,
           {
@@ -1490,7 +1535,7 @@ class FirestoreService {
             userId: uid,
             type: CoinRules.typeWatchReward,
             coins: CoinRules.watchRewardCoins,
-            idempotencyKey: 'watch_${uid}_${day}_$videoId',
+            idempotencyKey: txRef.id,
             reference: videoId,
           ),
         );
