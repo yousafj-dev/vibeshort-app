@@ -1061,6 +1061,10 @@ class _CameraRecordScreenState extends State<CameraRecordScreen>
     final sp = _soundPlayer;
     if (sp != null) {
       await sp.seekTo(Duration.zero);
+      // Slightly under full volume: loud playback through the
+      // speaker is what the mic captures distorted. The posted
+      // video uses the clean song file, not the mic recording.
+      await sp.setVolume(0.8);
       await sp.play();
     }
     _timer?.cancel();
@@ -1119,6 +1123,7 @@ class _CameraRecordScreenState extends State<CameraRecordScreen>
             initialSoundSourceVideoId: _soundSourceVideoId,
             initialSoundOwnerId: _soundOwnerId,
             faceTrack: track,
+            recordedWithFrontCamera: !_isBackCamera,
             onPosted: widget.onPosted,
           ),
         ),

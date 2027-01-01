@@ -462,7 +462,7 @@ class OriginalSoundCache {
     final docs = await getApplicationDocumentsDirectory();
     final dir = Directory('${docs.path}/original_sounds');
     if (!await dir.exists()) await dir.create(recursive: true);
-    final out = File('${dir.path}/${source.id}.m4a');
+    final out = File('${dir.path}/${source.id}_v2.m4a');
     if (await out.exists() && await out.length() > 10000) return out;
 
     final srcFile = File('${dir.path}/${source.id}_src.mp4');
@@ -484,8 +484,12 @@ class OriginalSoundCache {
         '-y',
         '-i', srcFile.path,
         '-vn',
+        '-af', 'aresample=48000:async=1,'
+            'aformat=channel_layouts=stereo,alimiter=limit=0.95',
         '-c:a', 'aac',
-        '-b:a', '128k',
+        '-b:a', '192k',
+        '-ac', '2',
+        '-ar', '48000',
         out.path,
       ]);
       final rc = await session.getReturnCode();

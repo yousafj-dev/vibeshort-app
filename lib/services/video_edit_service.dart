@@ -376,6 +376,19 @@ class VideoEditOptions {
   /// sticker together — exactly like the live preview stack.
   final FaceBakeData? faceBake;
 
+  /// When music is attached ([MusicMode.replace]): true (default)
+  /// drops the clip's own recorded audio entirely so only the
+  /// clean song file is heard — the mic also captured the song
+  /// playing aloud during recording, distorted. False mixes the
+  /// original voice under the song instead.
+  final bool muteOriginalVoice;
+
+  /// Front-camera mirror fix: horizontally flip the baked video
+  /// so left/right match reality (front recordings come out
+  /// mirrored on many phones). Text overlay is drawn after the
+  /// flip, so it stays readable.
+  final bool flipHorizontal;
+
   const VideoEditOptions({
     required this.filter,
     this.effect = VideoEffects.none,
@@ -392,6 +405,8 @@ class VideoEditOptions {
     this.trimStart = Duration.zero,
     this.trimEnd,
     this.faceBake,
+    this.muteOriginalVoice = true,
+    this.flipHorizontal = false,
   });
 
   bool get hasEdits =>
@@ -402,6 +417,7 @@ class VideoEditOptions {
       overlayText.trim().isNotEmpty ||
       trimStart > Duration.zero ||
       trimEnd != null ||
+      flipHorizontal ||
       faceBake != null;
 }
 
@@ -863,6 +879,12 @@ class VideoEditService {
             'scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1',
       VideoCropAspect.original => null,
     };
+    if (options.flipHorizontal) {
+      // Flip the picture (and any face sticker baked earlier in
+      // the non-face path there is none) BEFORE the text overlay
+      // is drawn on top — vfParts order is flip, base, text.
+      vfParts.insert(0, 'hflip');
+    }
     if (cropChain != null) {
       vfParts.insert(0, cropChain);
     }
@@ -926,6 +948,7 @@ class VideoEditService {
         baseChain: baseChain,
         textFilter: textFilter,
         cropChain: cropChain,
+        flipHorizontal: options.flipHorizontal,
       );
       args.addAll(['-filter_complex', graph, '-map', '[vout]']);
       switch (options.musicMode) {
@@ -945,13 +968,28 @@ class VideoEditService {
         case MusicMode.replace:
           final dur = effDur.inMilliseconds / 1000.0;
           final fadeStart = (dur - 2).clamp(0.0, dur);
-          args.addAll([
-            '-map', '1:a:0',
-            '-c:v', 'libx264', '-preset', 'superfast', '-crf', '23',
-            '-af', _musicFilter(options.musicStartOffset, fadeStart),
-            '-c:a', 'aac', '-b:a', '160k',
-            '-shortest',
-          ]);
+          if (options.muteOriginalVoice) {
+            args.addAll([
+              '-map', '1:a:0',
+              '-c:v', 'libx264', '-preset', 'superfast', '-crf', '23',
+              '-af', _musicFilter(options.musicStartOffset, fadeStart),
+              '-c:a', 'aac', '-b:a', '192k', '-ac', '2', '-ar', '48000',
+              '-shortest',
+            ]);
+          } else {
+            // Mix: original voice under the song. The face graph
+            // already produced [vout]; append the audio graph by
+            // rebuilding the filter_complex argument.
+            final idx = args.indexOf('-filter_complex');
+            args[idx + 1] =
+                '${args[idx + 1]};${_mixAudioGraph(options, fadeStart)}';
+            args.addAll([
+              '-map', '[aout]',
+              '-c:v', 'libx264', '-preset', 'superfast', '-crf', '23',
+              '-c:a', 'aac', '-b:a', '192k', '-ac', '2', '-ar', '48000',
+              '-shortest',
+            ]);
+          }
           break;
       }
     } else {
@@ -977,14 +1015,29 @@ class VideoEditService {
         final dur = effDur.inMilliseconds / 1000.0;
         final fadeStart = (dur - 2).clamp(0.0, dur);
         args.addAll(['-stream_loop', '-1', '-i', options.musicPath!]);
-        if (vf != null) args.addAll(['-vf', vf]);
-        args.addAll([
-          '-map', '0:v:0', '-map', '1:a:0',
-          '-c:v', 'libx264', '-preset', 'superfast', '-crf', '23',
-          '-af', _musicFilter(options.musicStartOffset, fadeStart),
-          '-c:a', 'aac', '-b:a', '160k',
-          '-shortest',
-        ]);
+        // Structural effects carry their own filtergraph labels
+        // (';'), which cannot nest inside the mix graph — those
+        // keep the clean song alone.
+        if (options.muteOriginalVoice || (vf?.contains(';') ?? false)) {
+          if (vf != null) args.addAll(['-vf', vf]);
+          args.addAll([
+            '-map', '0:v:0', '-map', '1:a:0',
+            '-c:v', 'libx264', '-preset', 'superfast', '-crf', '23',
+            '-af', _musicFilter(options.musicStartOffset, fadeStart),
+            '-c:a', 'aac', '-b:a', '192k', '-ac', '2', '-ar', '48000',
+            '-shortest',
+          ]);
+        } else {
+          final graph = '[0:v]${vf ?? 'null'}[vout];'
+              '${_mixAudioGraph(options, fadeStart)}';
+          args.addAll([
+            '-filter_complex', graph,
+            '-map', '[vout]', '-map', '[aout]',
+            '-c:v', 'libx264', '-preset', 'superfast', '-crf', '23',
+            '-c:a', 'aac', '-b:a', '192k', '-ac', '2', '-ar', '48000',
+            '-shortest',
+          ]);
+        }
         break;
     }
     }
@@ -1060,6 +1113,7 @@ class VideoEditService {
     required String? baseChain,
     required String? textFilter,
     required String? cropChain,
+    bool flipHorizontal = false,
   }) {
     // [videoWidth]/[videoHeight] are the EFFECTIVE (possibly
     // capped) frame size: the cap stage runs first in the graph,
@@ -1102,6 +1156,12 @@ class VideoEditService {
       g.write('[$cur]$baseChain[fbse];');
       cur = 'fbse';
     }
+    if (flipHorizontal) {
+      // Mirror fix after the sticker is glued to the face (both
+      // flip together) but before text, so text stays readable.
+      g.write('[$cur]hflip[fflip];');
+      cur = 'fflip';
+    }
     if (textFilter != null) {
       g.write('[$cur]$textFilter[ftxt];');
       cur = 'ftxt';
@@ -1123,6 +1183,18 @@ class VideoEditService {
   /// input, so playback begins at the chosen part of the track
   /// and wraps into the track's start if the clip outlasts the
   /// remainder — then the existing 2-second end fade.
+  /// filter_complex fragment mixing the clip's own audio (input
+  /// 0, slightly lowered) under the attached song (input 1),
+  /// producing [aout]. Used only when the user un-mutes their
+  /// original voice; the default keeps the clean song alone.
+  static String _mixAudioGraph(VideoEditOptions options, double fadeStart) {
+    return '[0:a]aresample=48000:async=1,'
+        'aformat=channel_layouts=stereo,volume=0.85[orig];'
+        '[1:a]${_musicFilter(options.musicStartOffset, fadeStart)}[mus];'
+        '[orig][mus]amix=inputs=2:duration=first:'
+        'dropout_transition=0,alimiter=limit=0.95[aout]';
+  }
+
   static String _musicFilter(Duration offset, double fadeStart) {
     final parts = <String>[];
     if (offset > Duration.zero) {
@@ -1130,6 +1202,12 @@ class VideoEditService {
       parts.add('asetpts=PTS-STARTPTS');
     }
     parts.add('afade=t=out:st=$fadeStart:d=2');
+    // Clean, consistent output: resample to 48 kHz stereo and
+    // limit peaks so a loud reused original sound cannot clip
+    // into distortion in the AAC encode.
+    parts.add('aresample=48000:async=1');
+    parts.add('aformat=channel_layouts=stereo');
+    parts.add('alimiter=limit=0.95');
     return parts.join(',');
   }
 

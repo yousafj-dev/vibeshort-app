@@ -2,6 +2,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:video_player/video_player.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:vibeshort/core/theme/app_theme.dart';
 import 'package:vibeshort/services/auth_service.dart';
 import 'package:vibeshort/services/face_effects.dart';
@@ -51,6 +52,10 @@ class EditVideoScreen extends StatefulWidget {
   /// The chosen sticker is baked over the face on post.
   final FaceTrackData? faceTrack;
 
+  /// True when recorded with the front camera: the mirror fix
+  /// starts ON so left/right in the posted video match reality.
+  final bool recordedWithFrontCamera;
+
   /// Called after a successful post (shell switches to Home).
   final VoidCallback? onPosted;
 
@@ -65,6 +70,7 @@ class EditVideoScreen extends StatefulWidget {
     this.initialSoundSourceVideoId,
     this.initialSoundOwnerId,
     this.faceTrack,
+    this.recordedWithFrontCamera = false,
     this.onPosted,
   });
 
@@ -82,6 +88,22 @@ class _EditVideoScreenState extends State<EditVideoScreen> {
   MusicMode _musicMode = MusicMode.original;
   String? _musicPath;
   String? _musicName;
+
+  /// With a song attached, the clip's own recorded audio (voice
+  /// + the song the mic heard playing aloud, distorted) is
+  /// muted by default; turning this off mixes the voice under
+  /// the clean song instead.
+  bool _muteOriginalVoice = true;
+
+  /// Mirror fix (front camera): flip the baked video so a hand
+  /// raised on the right stays on the right.
+  bool _flipHorizontal = false;
+
+  /// Preview player for the attached song, so the editor hears
+  /// the clean track that will be baked — not the distorted
+  /// recording the mic made of it playing aloud.
+  VideoPlayerController? _musicPlayer;
+  String? _musicPreviewPath;
 
   /// Built-in sound id when the attached music is one of the
   /// app's royalty-free sounds (item 6); null for device files.
@@ -143,6 +165,7 @@ class _EditVideoScreenState extends State<EditVideoScreen> {
       );
     }
     _faceKind = widget.faceTrack?.recordedKind;
+    _flipHorizontal = widget.recordedWithFrontCamera;
     // A built-in sound picked before recording rides in as the
     // music track: replace mode with its cache file as the source.
     if (widget.initialSoundPath != null) {
@@ -212,6 +235,7 @@ class _EditVideoScreenState extends State<EditVideoScreen> {
     c.addListener(_trimLoop);
     setState(() => _player = c);
     c.play();
+    _syncMusicPreview();
   }
 
   /// Keeps preview playback inside the trim window: reaching the
@@ -224,6 +248,8 @@ class _EditVideoScreenState extends State<EditVideoScreen> {
     final pos = c.value.position.inMilliseconds / 1000.0;
     if (_trimEndSec > _trimStartSec && pos >= _trimEndSec - 0.05) {
       c.seekTo(Duration(milliseconds: (_trimStartSec * 1000).round()));
+      _musicPlayer?.seekTo(
+          Duration(milliseconds: (_musicStartSec * 1000).round()));
     }
   }
 
@@ -233,6 +259,7 @@ class _EditVideoScreenState extends State<EditVideoScreen> {
     _caption.dispose();
     _overlay.dispose();
     _player?.dispose();
+    _musicPlayer?.dispose();
     super.dispose();
   }
 
@@ -270,6 +297,8 @@ class _EditVideoScreenState extends State<EditVideoScreen> {
         faceBake: (_faceKind != null && widget.faceTrack != null)
             ? FaceBakeData(kind: _faceKind!, track: widget.faceTrack!)
             : null,
+        muteOriginalVoice: _muteOriginalVoice,
+        flipHorizontal: _flipHorizontal,
       );
 
   bool get _hasEdits => _options.hasEdits;
@@ -291,25 +320,110 @@ class _EditVideoScreenState extends State<EditVideoScreen> {
     });
   }
 
+  /// Keeps the editor preview honest: with a song attached the
+  /// clean song file plays (looped, from the chosen start) and
+  /// the clip's own audio is muted unless the user un-muted
+  /// their voice. Without a song, the clip audio plays as
+  /// before (or stays silent in Mute mode).
+  Future<void> _syncMusicPreview() async {
+    final video = _player;
+    if (_musicMode != MusicMode.replace || _musicPath == null) {
+      await _musicPlayer?.dispose();
+      _musicPlayer = null;
+      _musicPreviewPath = null;
+      video?.setVolume(_musicMode == MusicMode.mute ? 0 : 1);
+      return;
+    }
+    video?.setVolume(_muteOriginalVoice ? 0 : 0.85);
+    if (_musicPlayer != null && _musicPreviewPath == _musicPath) {
+      if (video?.value.isPlaying ?? false) _musicPlayer?.play();
+      return;
+    }
+    await _musicPlayer?.dispose();
+    _musicPlayer = null;
+    _musicPreviewPath = _musicPath;
+    final c = VideoPlayerController.file(File(_musicPath!));
+    try {
+      await c.initialize();
+      await c.setLooping(true);
+      await c.setVolume(1);
+      await c.seekTo(
+          Duration(milliseconds: (_musicStartSec * 1000).round()));
+      if (!mounted) {
+        c.dispose();
+        return;
+      }
+      _musicPlayer = c;
+      if (video?.value.isPlaying ?? true) c.play();
+    } catch (e) {
+      debugPrint('music preview failed: $e');
+      c.dispose();
+      if (mounted) {
+        setState(() =>
+            _error = 'That song could not be played. Please pick another.');
+      }
+    }
+  }
+
   Future<void> _pickMusic() async {
     try {
       final result = await FilePicker.platform.pickFiles(
-        type: FileType.audio,
+        type: FileType.custom,
+        allowedExtensions: const [
+          'mp3', 'm4a', 'aac', 'wav', 'ogg', 'opus', 'flac'
+        ],
         allowMultiple: false,
       );
-      final path = result?.files.single.path;
+      final picked = result?.files.single;
+      final path = picked?.path;
       if (path == null) return;
+      // The picker hands back a temporary cache copy that the
+      // system may clear before the background bake runs — that
+      // is why a picked gallery song could silently not end up
+      // in the posted video. Copy it into the app's own folder
+      // first and verify it really is a playable song.
+      final src = File(path);
+      if (!await src.exists() || await src.length() == 0) {
+        if (mounted) {
+          setState(() =>
+              _error = 'That song could not be read. Please pick another.');
+        }
+        return;
+      }
+      final docs = await getApplicationDocumentsDirectory();
+      final dir = Directory('${docs.path}/picked_music');
+      if (!await dir.exists()) await dir.create(recursive: true);
+      final safeName = (picked?.name ?? 'song.mp3')
+          .replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
+      final dest = File(
+          '${dir.path}/${DateTime.now().millisecondsSinceEpoch}_$safeName');
+      await src.copy(dest.path);
+      final dur =
+          await VideoEditService.probeDurationSeconds(dest.path) ?? 0;
+      if (dur <= 0) {
+        try {
+          await dest.delete();
+        } catch (_) {}
+        if (mounted) {
+          setState(() => _error =
+              'That file is not a playable song. Please pick another.');
+        }
+        return;
+      }
       if (!mounted) return;
       setState(() {
-        _musicPath = path;
-        _musicName = path.split('/').last;
+        _musicPath = dest.path;
+        _musicName = picked?.name ?? safeName;
         _musicMode = MusicMode.replace;
+        _muteOriginalVoice = true;
+        _error = null;
         // A device file replaces any built-in sound attribution.
         _soundId = null;
         _soundSourceVideoId = null;
         _soundOwnerId = null;
       });
       _resolveMusicDuration();
+      _syncMusicPreview();
     } catch (e) {
       debugPrint('pickMusic failed: $e');
       if (mounted) {
@@ -336,7 +450,7 @@ class _EditVideoScreenState extends State<EditVideoScreen> {
         _musicDurSec = 0;
         _musicStartSec = 0;
       });
-      _player?.setVolume(1);
+      _syncMusicPreview();
       return;
     }
     final pick = choice.pick!;
@@ -348,8 +462,8 @@ class _EditVideoScreenState extends State<EditVideoScreen> {
       _soundSourceVideoId = null;
       _soundOwnerId = null;
     });
-    _player?.setVolume(1);
     _resolveMusicDuration();
+    _syncMusicPreview();
   }
 
   void _setMusicMode(MusicMode mode) {
@@ -362,9 +476,7 @@ class _EditVideoScreenState extends State<EditVideoScreen> {
         _soundOwnerId = null;
       }
     });
-    // Preview mirrors it: mute silences the preview, anything else
-    // restores the original audio.
-    _player?.setVolume(mode == MusicMode.mute ? 0 : 1);
+    _syncMusicPreview();
   }
 
   Future<void> _post() async {
@@ -534,6 +646,75 @@ class _EditVideoScreenState extends State<EditVideoScreen> {
                       style: TextStyle(
                           color: AppTheme.mutedDark, fontSize: 12)),
                 ],
+                if (_musicMode == MusicMode.replace) ...[
+                  const SizedBox(height: 4),
+                  Row(
+                    children: [
+                      const Icon(Icons.volume_off_outlined,
+                          size: 20, color: Colors.white70),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text('Mute original voice',
+                                style: TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w600)),
+                            Text(
+                                _muteOriginalVoice
+                                    ? 'Only the clean song will play'
+                                    : 'Your voice mixes under the song',
+                                style: TextStyle(
+                                    color: AppTheme.mutedDark,
+                                    fontSize: 12)),
+                          ],
+                        ),
+                      ),
+                      Switch(
+                        value: _muteOriginalVoice,
+                        activeColor: AppTheme.accent,
+                        onChanged: _posting
+                            ? null
+                            : (v) {
+                                setState(() => _muteOriginalVoice = v);
+                                _syncMusicPreview();
+                              },
+                      ),
+                    ],
+                  ),
+                ],
+                Row(
+                  children: [
+                    const Icon(Icons.flip_outlined,
+                        size: 20, color: Colors.white70),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text('Mirror fix',
+                              style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w600)),
+                          Text(
+                              'Front camera: left and right stay correct',
+                              style: TextStyle(
+                                  color: AppTheme.mutedDark, fontSize: 12)),
+                        ],
+                      ),
+                    ),
+                    Switch(
+                      value: _flipHorizontal,
+                      activeColor: AppTheme.accent,
+                      onChanged: _posting
+                          ? null
+                          : (v) => setState(() => _flipHorizontal = v),
+                    ),
+                  ],
+                ),
                 if (_musicMode == MusicMode.replace &&
                     _maxMusicStart > 0.5) ...[
                   const SizedBox(height: 10),
@@ -661,6 +842,9 @@ class _EditVideoScreenState extends State<EditVideoScreen> {
       video = const Center(child: CircularProgressIndicator());
     } else {
       Widget inner = VideoPlayer(player);
+      if (_flipHorizontal) {
+        inner = Transform.scale(scaleX: -1, child: inner);
+      }
       // A selected effect's grade replaces the filter preview;
       // structural effects have no honest matrix and show the
       // video unchanged — the baked result appears on post.
@@ -708,7 +892,13 @@ class _EditVideoScreenState extends State<EditVideoScreen> {
       onTap: () {
         final p = _player;
         if (p == null) return;
-        p.value.isPlaying ? p.pause() : p.play();
+        if (p.value.isPlaying) {
+          p.pause();
+          _musicPlayer?.pause();
+        } else {
+          p.play();
+          _musicPlayer?.play();
+        }
         setState(() {});
       },
       child: Container(
@@ -1121,6 +1311,8 @@ class _EditVideoScreenState extends State<EditVideoScreen> {
           onChanged: _posting
               ? null
               : (v) => setState(() => _musicStartSec = v),
+          onChangeEnd: (v) => _musicPlayer?.seekTo(
+              Duration(milliseconds: (v * 1000).round())),
         ),
       ],
     );
