@@ -41,6 +41,18 @@ class _InboxScreenState extends State<InboxScreen> {
   /// 0 = Messages, 1 = Notifications.
   int _tab = 0;
 
+  /// UX fix (final APK round): the two sides open by finger
+  /// slide/swipe, not only by tapping the tab buttons. The
+  /// buttons animate this same pager, so button and swipe can
+  /// never disagree about which side is showing.
+  final _pageCtrl = PageController();
+
+  @override
+  void dispose() {
+    _pageCtrl.dispose();
+    super.dispose();
+  }
+
   @override
   void didUpdateWidget(InboxScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -49,8 +61,20 @@ class _InboxScreenState extends State<InboxScreen> {
     }
   }
 
+  /// Tab-button tap: slide the pager to that side. The actual
+  /// tab switch (and mark-as-read) happens in [_onPageChanged]
+  /// when the page settles, exactly as for a finger swipe.
   void _selectTab(int i) {
-    setState(() => _tab = i);
+    if (i == _tab) return;
+    _pageCtrl.animateToPage(
+      i,
+      duration: const Duration(milliseconds: 280),
+      curve: Curves.easeOut,
+    );
+  }
+
+  void _onPageChanged(int i) {
+    if (_tab != i) setState(() => _tab = i);
     if (i == 1) {
       FirestoreService.instance.markAllNotificationsRead();
     }
@@ -111,7 +135,14 @@ class _InboxScreenState extends State<InboxScreen> {
             ),
           ),
           Expanded(
-            child: _tab == 0 ? _messagesTab() : _notificationsTab(),
+            child: PageView(
+              controller: _pageCtrl,
+              onPageChanged: _onPageChanged,
+              children: [
+                _messagesTab(),
+                _notificationsTab(),
+              ],
+            ),
           ),
         ],
       ),

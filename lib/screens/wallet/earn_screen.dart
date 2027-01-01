@@ -43,13 +43,18 @@ class _EarnScreenState extends State<EarnScreen> {
 
   Future<void> _claimCheckIn() async {
     setState(() => _claiming = true);
-    final credited =
+    final result =
         await FirestoreService.instance.claimDailyCheckIn();
     if (!mounted) return;
     setState(() => _claiming = false);
-    _toast(credited
-        ? '+${CoinRules.dailyCheckInCoins} coins added. See you tomorrow!'
-        : 'Already claimed today.');
+    _toast(switch (result) {
+      CheckInResult.credited =>
+        '+${CoinRules.dailyCheckInCoins} coins added. See you tomorrow!',
+      CheckInResult.alreadyClaimed => 'Already claimed today.',
+      CheckInResult.failed =>
+        'Could not claim right now. Check your connection and '
+            'phone date/time, then try again.',
+    });
   }
 
   @override

@@ -32,6 +32,11 @@ class VideoFeedPage {
   });
 }
 
+/// Outcome of a daily check-in claim attempt. `failed` (offline,
+/// permission denied, device clock far off) must not be shown to
+/// the user as "already claimed".
+enum CheckInResult { credited, alreadyClaimed, failed }
+
 /// Firestore access for VibeShort. All collections are namespaced
 /// (`vibeshort_users`, `vibeshort_videos`) inside the shared
 /// quizistan-academy Firebase project.
@@ -1088,13 +1093,29 @@ class FirestoreService {
   }) async {
     final uid = AuthService.instance.uid;
     if (uid == null) throw Exception('Please log in first.');
-    if (amount < WalletRules.minWithdrawalPkr) {
+    // Mirror the Firestore rules bounds here so the user gets a
+    // clear message instead of a raw permission-denied batch
+    // failure (rules: amount Rs 500..100,000, title <= 128 chars,
+    // payout method <= 32 chars, non-empty idempotency key).
+    if (!amount.isFinite || amount < WalletRules.minWithdrawalPkr) {
       throw Exception(
           'Minimum withdrawal is ${formatPkr(WalletRules.minWithdrawalPkr.toDouble())}.');
+    }
+    if (amount > 100000) {
+      throw Exception('Maximum withdrawal per request is Rs 100,000.');
+    }
+    if (!WalletRules.payoutMethods.contains(payoutMethod)) {
+      throw Exception('Please choose a payout method.');
+    }
+    if (idempotencyKey.isEmpty) {
+      throw Exception('Please try again.');
     }
     final title = payoutAccountTitle.trim();
     if (title.length < 3) {
       throw Exception('Please enter the account title (account holder name).');
+    }
+    if (title.length > 128) {
+      throw Exception('Account title is too long.');
     }
     // Mobile wallets take a digits-only number; bank transfers
     // take an IBAN (letters + digits, spaces ignored).
@@ -1113,7 +1134,11 @@ class FirestoreService {
       }
     }
     // Idempotency: same key already submitted -> nothing to do.
+    // The user_id filter is required for the rules to allow this
+    // query at all (read is owner/admin only; a query filtered
+    // only by idempotency_key cannot be proven owner-only).
     final dup = await _withdrawalRequests
+        .where('user_id', isEqualTo: uid)
         .where('idempotency_key', isEqualTo: idempotencyKey)
         .limit(1)
         .get();
@@ -1273,10 +1298,16 @@ class FirestoreService {
   CollectionReference get _earnClaims =>
       _dbSafe.collection('vibeshort_earn_claims');
 
-  /// Local calendar-day key (device timezone; Asia/Karachi for
-  /// the target users) — the check-in / watch-cap day boundary.
+  /// Asia/Karachi (UTC+5) calendar-day key — the check-in /
+  /// watch-cap day boundary. Computed from UTC, NOT the device
+  /// timezone, so it always matches the centre of the rules'
+  /// +/-1 day Pakistan window (a device set to another timezone
+  /// can no longer shift its earning day; a device clock that is
+  /// wrong by more than a day is still refused by the rules).
   String _dayKey([DateTime? when]) {
-    final d = when ?? DateTime.now();
+    final d = (when ?? DateTime.now()).toUtc().add(
+          const Duration(hours: 5),
+        );
     final m = d.month.toString().padLeft(2, '0');
     final day = d.day.toString().padLeft(2, '0');
     return '${d.year}$m$day';
@@ -1342,14 +1373,14 @@ class FirestoreService {
     }
   }
 
-  /// Claims today's +10 check-in coins. Returns true when the
-  /// coins were credited by THIS call; false when today was
-  /// already claimed (or the user is logged out). The claim doc
-  /// and the ledger entry are written in one transaction keyed
-  /// by uid+day, so a double-tap or retry can never pay twice.
-  Future<bool> claimDailyCheckIn() async {
+  /// Claims today's +10 check-in coins. The claim doc and the
+  /// ledger entry are written in one transaction keyed by
+  /// uid+day, so a double-tap or retry can never pay twice.
+  /// A denied/failed write reports [CheckInResult.failed], never
+  /// "already claimed".
+  Future<CheckInResult> claimDailyCheckIn() async {
     final uid = AuthService.instance.uid;
-    if (uid == null) return false;
+    if (uid == null) return CheckInResult.failed;
     final day = _dayKey();
     final claimRef = _earnClaims.doc('${uid}_checkin_$day');
     final txRef = _transactions.doc('checkin_${uid}_$day');
@@ -1378,10 +1409,12 @@ class FirestoreService {
         return true;
       });
       if (credited) await _refreshWalletCache(uid);
-      return credited;
+      return credited
+          ? CheckInResult.credited
+          : CheckInResult.alreadyClaimed;
     } catch (e) {
       debugPrint('claimDailyCheckIn failed: $e');
-      return false;
+      return CheckInResult.failed;
     }
   }
 
@@ -1408,19 +1441,36 @@ class FirestoreService {
     try {
       final q = await _referrals
           .where('referred_user_id', isEqualTo: uid)
-          .limit(1)
           .get();
       if (q.docs.isEmpty) return;
-      final refDoc = q.docs.first;
+      // One account must only ever qualify ONE referral. New
+      // referrals use doc id == uid; legacy ones have random ids.
+      // If duplicates exist (only possible from before the
+      // doc-id rule, or a forged client), qualify only the
+      // uid-id doc and never a second one — an unordered
+      // limit(1) pick could otherwise pay a duplicate pair.
+      // Duplicates with no uid-id doc need admin cleanup first.
+      QueryDocumentSnapshot<Object?>? refDoc;
+      for (final d in q.docs) {
+        if (d.id == uid) refDoc = d;
+      }
+      refDoc ??= q.docs.length == 1 ? q.docs.first : null;
+      if (refDoc == null) {
+        debugPrint(
+            '_qualifyMyReferralIfNeeded: duplicate referral docs '
+            'for $uid, skipping until cleaned up');
+        return;
+      }
       final data = refDoc.data() as Map<String, dynamic>? ?? {};
+      final refDocId = refDoc.id;
       if ((data['qualification_status'] ?? 'pending') != 'pending') {
         return;
       }
       final referrerId = (data['referrer_id'] ?? '') as String;
       if (referrerId.isEmpty || referrerId == uid) return;
-      final refRef = _referrals.doc(refDoc.id);
-      final inviterTxRef = _transactions.doc('refinv_${refDoc.id}');
-      final welcomeTxRef = _transactions.doc('refwel_${refDoc.id}');
+      final refRef = _referrals.doc(refDocId);
+      final inviterTxRef = _transactions.doc('refinv_$refDocId');
+      final welcomeTxRef = _transactions.doc('refwel_$refDocId');
       final done = await _dbSafe.runTransaction<bool>((tx) async {
         final fresh = await tx.get(refRef);
         final d = fresh.data() as Map<String, dynamic>? ?? {};
@@ -1435,8 +1485,8 @@ class FirestoreService {
               userId: referrerId,
               type: CoinRules.typeReferralInviter,
               coins: CoinRules.inviteRewardCoins,
-              idempotencyKey: 'refinv_${refDoc.id}',
-              reference: refDoc.id,
+              idempotencyKey: 'refinv_$refDocId',
+              reference: refDocId,
             ),
           );
         }
@@ -1448,8 +1498,8 @@ class FirestoreService {
               userId: uid,
               type: CoinRules.typeReferralWelcome,
               coins: CoinRules.welcomeRewardCoins,
-              idempotencyKey: 'refwel_${refDoc.id}',
-              reference: refDoc.id,
+              idempotencyKey: 'refwel_$refDocId',
+              reference: refDocId,
             ),
           );
         }
@@ -1470,6 +1520,9 @@ class FirestoreService {
   }
 
   Future<void> _creditWatchReward(String uid, String videoId) async {
+    // The rules require the ledger `reference` (video id) to be
+    // non-empty and <= 128 chars; anything else can never credit.
+    if (videoId.isEmpty || videoId.length > 128) return;
     final day = _dayKey();
     final capRef = _earnClaims.doc('${uid}_watch_$day');
     try {

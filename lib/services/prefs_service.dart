@@ -17,8 +17,9 @@ class PrefsService {
       'vibeshort_pending_profile_username';
   static const String _pendingEmailKey = 'vibeshort_pending_profile_email';
 
-  /// Data Saver: when true the feed plays the lighter 540p
-  /// Cloudinary variant instead of the 720p one. Read
+  /// Data Saver: when true the feed plays the lighter 360p
+  /// Cloudinary variant instead of the default 540p one
+  /// (performance fixes, 25 Dec 2026). Read
   /// synchronously by the video card, so it is loaded once at
   /// startup (see main.dart) and mirrored here on every change.
   static bool dataSaver = false;

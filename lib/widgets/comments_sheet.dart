@@ -3,6 +3,7 @@ import 'package:vibeshort/core/theme/app_theme.dart';
 import 'package:vibeshort/models/vibe_video.dart';
 import 'package:vibeshort/services/auth_service.dart';
 import 'package:vibeshort/services/firestore_service.dart';
+import 'package:vibeshort/screens/profile/public_profile_screen.dart';
 import 'package:vibeshort/widgets/report_sheet.dart';
 
 /// Comments bottom sheet: live list + add-comment box.
@@ -40,6 +41,19 @@ class _CommentsSheetState extends State<CommentsSheet> {
     } finally {
       if (mounted) setState(() => _sending = false);
     }
+  }
+
+  /// UX fix (final APK round): tapping a commenter's avatar or
+  /// username fully opens their profile. The sheet closes first
+  /// so the profile is the top screen (Back returns to the
+  /// video, not to a half-open comments sheet).
+  void _openProfile(String uid) {
+    if (uid.isEmpty) return;
+    final navigator = Navigator.of(context);
+    navigator.pop();
+    navigator.push(
+      MaterialPageRoute(builder: (_) => PublicProfileScreen(uid: uid)),
+    );
   }
 
   @override
@@ -94,16 +108,19 @@ class _CommentsSheetState extends State<CommentsSheet> {
                       child: Row(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          CircleAvatar(
-                            radius: 17,
-                            backgroundColor: AppTheme.accent2,
-                            child: Text(
-                              c.username.isNotEmpty
-                                  ? c.username[0].toUpperCase()
-                                  : '?',
-                              style: const TextStyle(
-                                  color: Colors.white,
-                                  fontWeight: FontWeight.w700),
+                          GestureDetector(
+                            onTap: () => _openProfile(c.uid),
+                            child: CircleAvatar(
+                              radius: 17,
+                              backgroundColor: AppTheme.accent2,
+                              child: Text(
+                                c.username.isNotEmpty
+                                    ? c.username[0].toUpperCase()
+                                    : '?',
+                                style: const TextStyle(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.w700),
+                              ),
                             ),
                           ),
                           const SizedBox(width: 10),
@@ -111,12 +128,16 @@ class _CommentsSheetState extends State<CommentsSheet> {
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Text(
-                                  '@${c.username}',
-                                  style: TextStyle(
-                                      color: AppTheme.muted,
-                                      fontSize: 12.5,
-                                      fontWeight: FontWeight.w600),
+                                GestureDetector(
+                                  onTap: () => _openProfile(c.uid),
+                                  behavior: HitTestBehavior.opaque,
+                                  child: Text(
+                                    '@${c.username}',
+                                    style: TextStyle(
+                                        color: AppTheme.muted,
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w600),
+                                  ),
                                 ),
                                 const SizedBox(height: 2),
                                 Text(

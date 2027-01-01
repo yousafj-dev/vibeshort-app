@@ -9,6 +9,7 @@ import 'package:vibeshort/models/vibe_user.dart';
 import 'package:vibeshort/services/auth_service.dart';
 import 'package:vibeshort/services/firestore_service.dart';
 import 'package:vibeshort/services/storage_service.dart';
+import 'package:vibeshort/screens/profile/public_profile_screen.dart';
 import 'package:vibeshort/widgets/report_sheet.dart';
 import 'package:vibeshort/widgets/user_avatar.dart';
 
@@ -144,7 +145,17 @@ class _ChatScreenState extends State<ChatScreen> {
           builder: (context, snap) {
             final p = snap.data;
             final name = p?.displayOrFallback ?? 'user';
-            return Row(
+            // UX fix (final APK round): tapping the chat
+            // header avatar/name fully opens their profile.
+            return GestureDetector(
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) =>
+                      PublicProfileScreen(uid: widget.otherUid),
+                ),
+              ),
+              behavior: HitTestBehavior.opaque,
+              child: Row(
               children: [
                 UserAvatar(
                   photoUrl: (p != null && p.photoUrl.isNotEmpty)
@@ -178,6 +189,7 @@ class _ChatScreenState extends State<ChatScreen> {
                   ),
                 ),
               ],
+              ),
             );
           },
         ),

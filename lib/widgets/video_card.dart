@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -19,16 +21,35 @@ import 'package:vibeshort/widgets/own_video_sheet.dart';
 import 'package:vibeshort/widgets/report_sheet.dart';
 
 /// Lighter Cloudinary delivery for playback: phones record big
-/// files, and the feed only needs a 720p-wide stream. The original
-/// file stays untouched in storage. Non-Cloudinary URLs play as-is.
-/// Settings pack: with Data Saver on, an even lighter 540p variant
-/// is used instead.
+/// files, and the feed only needs a 540p-wide stream (performance
+/// fixes, 25 Dec 2026: 720p stalled on weak networks and ate too
+/// much data). The original file stays untouched in storage.
+/// Non-Cloudinary URLs play as-is. Settings pack: with Data Saver
+/// on, an even lighter 360p variant is used instead. No bitrate
+/// cap (br_) is added — that was never verified against a real
+/// Cloudinary URL, and an unverified transform could break
+/// playback outright.
 String playbackUrlFor(String url) {
   if (!url.contains('/upload/')) return url;
   final variant = PrefsService.dataSaver
-      ? '/upload/q_auto:low,w_540,c_limit,vc_auto/'
-      : '/upload/q_auto:low,w_720,c_limit,vc_auto/';
+      ? '/upload/q_auto:low,w_360,c_limit,vc_auto/'
+      : '/upload/q_auto:low,w_540,c_limit,vc_auto/';
   return url.replaceFirst('/upload/', variant);
+}
+
+/// Poster thumbnail delivery (performance fixes): cap the
+/// Cloudinary frame-grab at w_360,q_auto:low so a poster never
+/// costs more data than the Data Saver stream itself. The model
+/// builds thumbUrl as `/upload/so_0,w_300/...jpg`; swap that
+/// width for the capped transform, or insert the transform when
+/// the URL carries no width yet. Non-Cloudinary URLs pass through.
+String _thumbnailUrlFor(String url) {
+  if (!url.contains('/upload/')) return url;
+  if (url.contains('w_360')) return url;
+  if (url.contains('w_300')) {
+    return url.replaceFirst('w_300', 'w_360,q_auto:low');
+  }
+  return url.replaceFirst('/upload/', '/upload/w_360,q_auto:low/');
 }
 
 /// Compact count for the right rail: 1,234 → "1.2K", 2,500,000
@@ -57,14 +78,27 @@ String _formatCount(int n) {
 ///  - 'route': a page route covers this card's route
 ///    (RouteAware via [appRouteObserver]);
 ///  - 'lifecycle': the app is backgrounded.
-/// Suspending only pauses — the controller is never disposed or
-/// re-seeked — and when the LAST blocker clears, playback
-/// resumes from the preserved position ONLY if the video was
-/// playing when the first blocker arrived, so a manual
-/// single-tap pause survives leaving and returning.
+/// Suspending pauses AND mutes; the controller itself is kept
+/// (position preserved) unless the card stops being the active
+/// or preloaded page, which disposes it — see [VideoCard.preload].
+/// When the LAST blocker clears, playback resumes ONLY if the
+/// video was playing when the first blocker arrived, so a manual
+/// single-tap pause survives leaving and returning. Every play
+/// goes through the single-active-player guard, so no two cards
+/// are ever audible at once.
 class VideoCard extends StatefulWidget {
   final VibeVideo video;
   final bool isActive;
+
+  /// Performance fixes: true only for the ONE card after the
+  /// active page. That card initialises its player (paused,
+  /// muted) so the next swipe lands on a ready video. A card
+  /// that is neither active nor [preload] never creates a
+  /// player at all — poster only, no decoder, no network — and
+  /// a card that stops being active/preload disposes its
+  /// player, so at most two decoders (current + next) are ever
+  /// alive per feed instead of the old ~three.
+  final bool preload;
 
   /// Driven by the shell through the home feed: false while a
   /// different bottom-nav tab is selected. Null outside the
@@ -76,6 +110,7 @@ class VideoCard extends StatefulWidget {
     super.key,
     required this.video,
     required this.isActive,
+    this.preload = false,
     this.hostVisible,
   });
 
@@ -85,11 +120,43 @@ class VideoCard extends StatefulWidget {
 
 class _VideoCardState extends State<VideoCard>
     with WidgetsBindingObserver, RouteAware {
+  /// Single active player guard (performance fixes, fix 1):
+  /// every live card registers here, and [_playExclusive] —
+  /// the ONLY path that ever calls play() — first pauses and
+  /// mutes every other registered card. Two feeds (For You +
+  /// Following), the standalone viewer over the home feed, and
+  /// fast swipes can therefore never overlap audio, however
+  /// their blockers interleave.
+  static final Set<_VideoCardState> _registry = {};
+
   VideoPlayerController? _ctrl;
   bool _ready = false;
   bool _failed = false;
   bool _retrying = false;
   bool _showPlayIcon = false;
+
+  /// True while [_initPlayer] is awaiting initialize(), so a
+  /// second init (didUpdateWidget racing initState, a retry
+  /// racing a swipe back) never creates a duplicate controller.
+  bool _initialising = false;
+
+  /// Bumped whenever the current controller is disposed, so a
+  /// still-pending initialize() that completes afterwards knows
+  /// its controller is dead and touches no state.
+  int _playerGeneration = 0;
+
+  /// Position captured when a non-active/non-next card disposes
+  /// its player (swipe away, feed tab switch): swiping back
+  /// re-initialises from the poster and seeks here instead of
+  /// restarting the video.
+  Duration _savedPosition = Duration.zero;
+
+  /// Auto-retry (performance fixes, fix 6): one automatic retry
+  /// 2 s after a playback/init error on the active card, then
+  /// the manual Retry button. Reset by a manual retry, so each
+  /// user-acknowledged failure gets its own automatic attempt.
+  bool _autoRetried = false;
+  Timer? _autoRetryTimer;
 
   /// Active playback blockers — see the [VideoCard] doc.
   final Set<String> _blockers = {};
@@ -122,9 +189,14 @@ class _VideoCardState extends State<VideoCard>
   /// the spans and disposed with the card.
   final List<TapGestureRecognizer> _captionRecognizers = [];
 
+  /// Only the active card and the single preloaded next card
+  /// may hold a player; everyone else is poster-only.
+  bool get _shouldHavePlayer => widget.isActive || widget.preload;
+
   @override
   void initState() {
     super.initState();
+    _registry.add(this);
     _liked = widget.video.likedByMe(AuthService.instance.uid);
     _likes = widget.video.likes;
     WidgetsBinding.instance.addObserver(this);
@@ -133,7 +205,7 @@ class _VideoCardState extends State<VideoCard>
       hostVisible.addListener(_onHostVisibleChanged);
       if (!hostVisible.value) _addBlocker('tab');
     }
-    _initPlayer();
+    if (_shouldHavePlayer) _initPlayer();
   }
 
   @override
@@ -174,24 +246,57 @@ class _VideoCardState extends State<VideoCard>
     }
   }
 
+  /// Pause AND mute (performance fixes, fix 2): pause() alone is
+  /// async, so on a fast swipe — or a late-finishing init — the
+  /// old video's audio could bleed into the new one. Muting
+  /// first kills the sound immediately; [_playExclusive]
+  /// restores volume 1 before playing again. Deliberately does
+  /// NOT clear [_resumeWhenUnblocked]: a card silenced by
+  /// another feed/viewer playing must still resume when its own
+  /// blocker (route pop, tab return) clears.
+  void _pauseAndMute() {
+    final ctrl = _ctrl;
+    if (ctrl == null) return;
+    ctrl.setVolume(0);
+    ctrl.pause();
+  }
+
+  /// The only play() path in the card (fix 1): silence every
+  /// other registered card first, then unmute and play this
+  /// one. Callers still own the policy checks (active, no
+  /// blockers) — this only guarantees exclusivity.
+  void _playExclusive() {
+    final ctrl = _ctrl;
+    if (ctrl == null || !_ready) return;
+    for (final other in List<_VideoCardState>.of(_registry)) {
+      if (other != this) other._pauseAndMute();
+    }
+    ctrl.setVolume(1);
+    ctrl.play();
+  }
+
   /// Suspend playback for [reason]. Only the FIRST blocker
-  /// captures the was-playing state and pauses; later blockers
-  /// just stack, so overlapping suspensions (tab switch while a
-  /// page is open, backgrounding on top of that) all have to
-  /// clear before anything resumes.
+  /// captures the was-playing state; later blockers just stack,
+  /// so overlapping suspensions (tab switch while a page is
+  /// open, backgrounding on top of that) all have to clear
+  /// before anything resumes. Every blocker pauses AND mutes
+  /// (fix 2), even a stacked one.
   void _addBlocker(String reason) {
     if (!_blockers.add(reason)) return;
-    if (_blockers.length > 1) return;
+    if (_blockers.length > 1) {
+      _pauseAndMute();
+      return;
+    }
     final ctrl = _ctrl;
     if (ctrl != null && _ready) {
       _resumeWhenUnblocked = ctrl.value.isPlaying;
-      if (_resumeWhenUnblocked) ctrl.pause();
     } else {
       // Player not ready yet: the active page would autoplay on
       // init, so remember to start it once unblocked (init
       // itself checks the blockers before playing).
       _resumeWhenUnblocked = widget.isActive;
     }
+    _pauseAndMute();
   }
 
   /// Lift one suspension. When the LAST blocker clears, resume
@@ -202,32 +307,83 @@ class _VideoCardState extends State<VideoCard>
     if (_blockers.isNotEmpty) return;
     final shouldResume = _resumeWhenUnblocked;
     _resumeWhenUnblocked = false;
-    if (shouldResume && widget.isActive && _ready) {
-      _ctrl?.play();
+    if (!shouldResume || !widget.isActive) return;
+    if (_ready) {
+      _playExclusive();
       if (_showPlayIcon && mounted) {
         setState(() => _showPlayIcon = false);
       }
+    } else if (_ctrl == null &&
+        !_initialising &&
+        _autoRetryTimer == null) {
+      // Player was disposed while suspended (e.g. the feed tab
+      // switched away and back): rebuild it; init completion
+      // plays it now that no blocker remains.
+      _initPlayer();
     }
   }
 
+  /// Dispose the current player, freeing its decoder and
+  /// network buffering (fix 3). With [savePosition] the position
+  /// is kept for the re-init when the user swipes back; error
+  /// retries pass false so they restart cleanly instead of
+  /// seeking straight back into the failing spot. Bumping the
+  /// generation invalidates any initialize() still in flight
+  /// for this controller.
+  void _disposePlayer({bool savePosition = false}) {
+    _playerGeneration++;
+    final ctrl = _ctrl;
+    _ctrl = null;
+    _ready = false;
+    _initialising = false;
+    if (ctrl == null) return;
+    if (savePosition && ctrl.value.isInitialized) {
+      _savedPosition = ctrl.value.position;
+    }
+    ctrl.removeListener(_onPlaybackTick);
+    ctrl.setVolume(0);
+    ctrl.pause();
+    ctrl.dispose();
+  }
+
   Future<void> _initPlayer() async {
+    if (_ctrl != null || _initialising) return;
+    _initialising = true;
+    final generation = ++_playerGeneration;
     final url = playbackUrlFor(widget.video.videoUrl);
-    final ctrl = VideoPlayerController.networkUrl(Uri.parse(url));
+    // mixWithOthers: false (fix 8) so the player takes proper
+    // audio focus instead of mixing under other apps' audio.
+    final ctrl = VideoPlayerController.networkUrl(
+      Uri.parse(url),
+      videoPlayerOptions: VideoPlayerOptions(mixWithOthers: false),
+    );
     _ctrl = ctrl;
     try {
       await ctrl.initialize();
+      // Disposed (swipe away / tab switch) or replaced while
+      // initialising: the disposer already freed this
+      // controller — touch no state.
+      if (generation != _playerGeneration || !mounted) return;
       await ctrl.setLooping(true);
       await ctrl.setPlaybackSpeed(_speed);
-      ctrl.addListener(_onPlaybackTick);
-      if (!mounted) {
-        ctrl.dispose();
-        return;
+      if (generation != _playerGeneration || !mounted) return;
+      // A preloaded/inactive card must never be audible, even
+      // if a stray play slipped through; _playExclusive is the
+      // only place volume goes back to 1.
+      if (!widget.isActive) await ctrl.setVolume(0);
+      if (_savedPosition > const Duration(seconds: 1) &&
+          _savedPosition <
+              ctrl.value.duration - const Duration(seconds: 1)) {
+        await ctrl.seekTo(_savedPosition);
       }
+      if (generation != _playerGeneration || !mounted) return;
+      ctrl.addListener(_onPlaybackTick);
+      _initialising = false;
       setState(() => _ready = true);
       if (widget.isActive) {
         _onBecameActive();
         if (_blockers.isEmpty) {
-          ctrl.play();
+          _playExclusive();
         } else {
           // Became ready while suspended (off-tab, covered or
           // backgrounded): start when the last blocker clears.
@@ -236,7 +392,45 @@ class _VideoCardState extends State<VideoCard>
       }
     } catch (e) {
       debugPrint('VideoCard init failed: $e');
-      if (mounted) setState(() => _failed = true);
+      if (generation != _playerGeneration || !mounted) return;
+      _initialising = false;
+      _disposePlayer();
+      _handlePlaybackError();
+    }
+  }
+
+  /// Playback/init error (fix 6): on the active card, retry
+  /// automatically ONCE after 2 s (poster + spinner meanwhile);
+  /// a second failure — or an error on a preloaded card, which
+  /// must not burn data retrying unseen — lands on the manual
+  /// Retry button. Becoming active with a failed preload
+  /// retries then (see didUpdateWidget).
+  void _handlePlaybackError() {
+    if (!mounted) return;
+    // Free the dead decoder now (also mutes/pauses): the retry
+    // builds a fresh controller, and a failed preload must not
+    // hold a decoder while it waits off-screen.
+    _disposePlayer();
+    if (widget.isActive && !_autoRetried) {
+      _autoRetried = true;
+      setState(() {
+        _failed = false;
+        _retrying = true;
+      });
+      _autoRetryTimer?.cancel();
+      _autoRetryTimer = Timer(const Duration(seconds: 2), () {
+        _autoRetryTimer = null;
+        if (!mounted) return;
+        setState(() => _retrying = false);
+        // Swiped away during the wait: stay poster-only; the
+        // card re-initialises when it becomes active/preload.
+        if (_shouldHavePlayer) _initPlayer();
+      });
+    } else {
+      setState(() {
+        _failed = true;
+        _retrying = false;
+      });
     }
   }
 
@@ -246,16 +440,21 @@ class _VideoCardState extends State<VideoCard>
   /// failed state was a dead end.
   Future<void> _retryPlayer() async {
     if (_retrying) return;
+    _autoRetryTimer?.cancel();
+    _autoRetryTimer = null;
+    // A manual retry earns a fresh automatic retry if this
+    // attempt also fails mid-playback.
+    _autoRetried = false;
+    _savedPosition = Duration.zero;
     setState(() {
       _retrying = true;
       _failed = false;
     });
-    _ctrl?.removeListener(_onPlaybackTick);
-    await _ctrl?.dispose();
-    _ctrl = null;
-    _ready = false;
+    _disposePlayer();
     await _initPlayer();
-    if (mounted) setState(() => _retrying = false);
+    if (mounted && _autoRetryTimer == null) {
+      setState(() => _retrying = false);
+    }
   }
 
   @override
@@ -267,33 +466,79 @@ class _VideoCardState extends State<VideoCard>
       _liked = freshLiked;
       _likes = widget.video.likes;
     }
-    if (old.isActive != widget.isActive && _ready) {
-      if (widget.isActive) {
+    final becameActive = !old.isActive && widget.isActive;
+    final lostActive = old.isActive && !widget.isActive;
+    if (lostActive) {
+      // Inactive = pause + mute (fix 2), and never auto-resume
+      // later. The dispose below (when also not the preload
+      // card) frees the decoder; a card that merely drops to
+      // preload keeps its paused, muted player.
+      _pauseAndMute();
+      _resumeWhenUnblocked = false;
+      if (_showPlayIcon) _showPlayIcon = false;
+    }
+    if (!_shouldHavePlayer) {
+      // Neither active nor next (previous page, far page, or
+      // the inactive For You/Following feed — fix 9): poster
+      // only. Dispose so decoder/memory/network are freed;
+      // position is saved for the swipe back. A failed state
+      // is cleared too — returning re-initialises fresh
+      // instead of landing on a stale error.
+      if (_ctrl != null) _disposePlayer(savePosition: true);
+      _failed = false;
+      return;
+    }
+    if (becameActive) {
+      if (_ready) {
         _onBecameActive();
         if (_blockers.isEmpty) {
-          _ctrl?.play();
+          _playExclusive();
         } else {
           // Swiped to while suspended: play once unblocked.
           _resumeWhenUnblocked = true;
         }
-      } else {
-        _ctrl?.pause();
-        // A page that lost focus must never auto-resume later.
-        _resumeWhenUnblocked = false;
+      } else if (_failed && !_retrying) {
+        // Preload failed unseen: now that the user is here,
+        // give it a fresh attempt (with its own auto-retry).
+        // Post-frame: _retryPlayer setStates, which didUpdate
+        // (mid-build) must not do synchronously.
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && widget.isActive && _failed && !_retrying) {
+            _retryPlayer();
+          }
+        });
+      } else if (_ctrl == null &&
+          !_initialising &&
+          _autoRetryTimer == null) {
+        // Was poster-only (previous page / inactive feed):
+        // init now; completion records the watch and plays.
+        _initPlayer();
       }
+      // Still initialising: completion sees isActive and plays.
+    } else if (widget.preload &&
+        _ctrl == null &&
+        !_initialising &&
+        !_failed &&
+        _autoRetryTimer == null) {
+      // Just became the next card: start buffering, paused and
+      // muted, so the swipe lands ready. A failed preload is
+      // left alone until it becomes active (no unseen retries).
+      _initPlayer();
     }
   }
 
   @override
   void dispose() {
+    _registry.remove(this);
+    _autoRetryTimer?.cancel();
+    _autoRetryTimer = null;
     WidgetsBinding.instance.removeObserver(this);
     appRouteObserver.unsubscribe(this);
     widget.hostVisible?.removeListener(_onHostVisibleChanged);
     for (final r in _captionRecognizers) {
       r.dispose();
     }
-    _ctrl?.removeListener(_onPlaybackTick);
-    _ctrl?.dispose();
+    _disposePlayer();
     super.dispose();
   }
 
@@ -304,9 +549,16 @@ class _VideoCardState extends State<VideoCard>
   /// video, the referral qualification). Guarded so it fires
   /// exactly once per card.
   void _onPlaybackTick() {
-    if (_completionReported || !_ready) return;
     final ctrl = _ctrl;
     if (ctrl == null) return;
+    // Mid-playback error (fix 6): checked before the completion
+    // guard so an error after the 80% report still recovers
+    // instead of freezing on a dead frame.
+    if (ctrl.value.hasError) {
+      _handlePlaybackError();
+      return;
+    }
+    if (_completionReported || !_ready) return;
     final duration = ctrl.value.duration;
     if (duration.inMilliseconds <= 0) return;
     if (ctrl.value.position >= duration * 0.8) {
@@ -599,10 +851,10 @@ class _VideoCardState extends State<VideoCard>
     if (ctrl == null || !_ready) return;
     setState(() {
       if (ctrl.value.isPlaying) {
-        ctrl.pause();
+        _pauseAndMute();
         _showPlayIcon = true;
       } else {
-        ctrl.play();
+        _playExclusive();
         _showPlayIcon = false;
       }
     });
@@ -648,7 +900,12 @@ class _VideoCardState extends State<VideoCard>
 
   void _openProfile() {
     final uid = widget.video.uid;
-    if (uid.isEmpty || uid == AuthService.instance.uid) return;
+    // UX fix (final APK round): tapping the avatar/username
+    // fully opens that user's profile — including my own
+    // videos (PublicProfileScreen already handles isMe: no
+    // Follow/Message buttons, Visitors list shown). Previously
+    // my own profile tap silently did nothing.
+    if (uid.isEmpty) return;
     Navigator.of(context).push(
       MaterialPageRoute(builder: (_) => PublicProfileScreen(uid: uid)),
     );
@@ -833,15 +1090,21 @@ class _VideoCardState extends State<VideoCard>
                         children: [
                           if (video.thumbUrl.isNotEmpty)
                             Image.network(
-                              video.thumbUrl,
+                              _thumbnailUrlFor(video.thumbUrl),
                               fit: BoxFit.cover,
                               errorBuilder: (_, __, ___) =>
                                   const SizedBox.shrink(),
                             ),
-                          Center(
-                            child: CircularProgressIndicator(
-                                color: AppTheme.accent),
-                          ),
+                          // Poster-only cards (previous page,
+                          // inactive feed) are not loading
+                          // anything — no spinner on them. The
+                          // active/preload card and the
+                          // auto-retry wait do spin.
+                          if (_shouldHavePlayer || _retrying)
+                            Center(
+                              child: CircularProgressIndicator(
+                                  color: AppTheme.accent),
+                            ),
                         ],
                       ),
           ),
@@ -849,6 +1112,34 @@ class _VideoCardState extends State<VideoCard>
             const Center(
               child: Icon(Icons.play_arrow,
                   size: 84, color: Colors.white70),
+            ),
+          // Buffering indicator (fix 5): once ready, a stall on
+          // a weak network shows a small spinner instead of a
+          // frozen frame that reads as "app hang ho gayi".
+          // Active card only, and not over a manual pause.
+          if (_ready && _ctrl != null && widget.isActive)
+            ValueListenableBuilder<VideoPlayerValue>(
+              valueListenable: _ctrl!,
+              builder: (context, value, _) {
+                if (!value.isBuffering || _showPlayIcon) {
+                  return const SizedBox.shrink();
+                }
+                return Center(
+                  child: Container(
+                    width: 52,
+                    height: 52,
+                    decoration: const BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: Colors.black45,
+                    ),
+                    padding: const EdgeInsets.all(13),
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2.6,
+                      color: AppTheme.accent,
+                    ),
+                  ),
+                );
+              },
             ),
           // Double-tap heart burst, centred on the tap point.
           if (_burstAt != null)
@@ -892,6 +1183,7 @@ class _VideoCardState extends State<VideoCard>
               children: [
                 GestureDetector(
                   onTap: _openProfile,
+                  behavior: HitTestBehavior.opaque,
                   child: Text(
                     '@${video.username}',
                     style: const TextStyle(

@@ -52,6 +52,16 @@ class HomeScreenState extends State<HomeScreen>
   late final TabController _tabs;
   final _forYouKey = GlobalKey<_FeedPaneState>();
 
+  /// Selected feed tab (0 = Following, 1 = For You), mirrored
+  /// from [_tabs] so build can mark the other feed inactive
+  /// (performance fixes, fix 9): the TabBarView keeps BOTH
+  /// feeds mounted, and without this the hidden feed's current
+  /// card stayed "active" — holding a decoder and able to
+  /// overlap audio. The inactive feed's cards now pause, mute
+  /// and dispose (poster only); the single-player guard in
+  /// VideoCard is the second line of defence.
+  int _activeTab = 1;
+
   /// Playback gate for the whole home feed, driven by the shell:
   /// false while a different bottom-nav tab is selected. The
   /// shell's IndexedStack keeps Home mounted off-tab, so without
@@ -78,11 +88,21 @@ class HomeScreenState extends State<HomeScreen>
   void initState() {
     super.initState();
     _tabs = TabController(length: 2, initialIndex: 1, vsync: this);
+    _tabs.addListener(_onTabChanged);
     UploadManagerService.instance.addListener(_onUploadPhase);
+  }
+
+  /// Mirror the tab index into [_activeTab] (fix 9). The
+  /// controller notifies throughout its animation; only an
+  /// actual index change rebuilds the feeds.
+  void _onTabChanged() {
+    if (_tabs.index == _activeTab || !mounted) return;
+    setState(() => _activeTab = _tabs.index);
   }
 
   @override
   void dispose() {
+    _tabs.removeListener(_onTabChanged);
     UploadManagerService.instance.removeListener(_onUploadPhase);
     _popupTimer?.cancel();
     hostVisible.dispose();
@@ -165,12 +185,14 @@ class HomeScreenState extends State<HomeScreen>
               _FeedPane(
                   followingOnly: true,
                   hostVisible: hostVisible,
+                  feedActive: _activeTab == 0,
                   onRefreshStarted: _onRefreshStarted,
                   onRefreshed: _onRefreshed),
               _FeedPane(
                   key: _forYouKey,
                   followingOnly: false,
                   hostVisible: hostVisible,
+                  feedActive: _activeTab == 1,
                   onRefreshStarted: _onRefreshStarted,
                   onRefreshed: _onRefreshed),
             ],
@@ -356,6 +378,12 @@ class HomeScreenState extends State<HomeScreen>
 class _FeedPane extends StatefulWidget {
   final bool followingOnly;
   final ValueListenable<bool> hostVisible;
+
+  /// False while the other home tab is selected (fix 9):
+  /// forwarded to the pager so this feed's cards go
+  /// poster-only instead of holding players behind the
+  /// visible feed.
+  final bool feedActive;
   final VoidCallback? onRefreshStarted;
   final VoidCallback? onRefreshed;
 
@@ -363,6 +391,7 @@ class _FeedPane extends StatefulWidget {
     super.key,
     required this.followingOnly,
     required this.hostVisible,
+    this.feedActive = true,
     this.onRefreshStarted,
     this.onRefreshed,
   });
@@ -552,6 +581,7 @@ class _FeedPaneState extends State<_FeedPane> {
           videos: pool,
           onRefresh: refresh,
           hostVisible: widget.hostVisible,
+          feedActive: widget.feedActive,
           // AdMob interstitial cadence: every settled video
           // change in the home feed counts toward the next
           // full-screen ad (see AdService for the guards).
@@ -582,6 +612,7 @@ class _FeedPaneState extends State<_FeedPane> {
       videos: videos,
       onRefresh: refresh,
       hostVisible: widget.hostVisible,
+      feedActive: widget.feedActive,
       // AdMob interstitial cadence: every settled video
       // change in the home feed counts toward the next
       // full-screen ad (see AdService for the guards).

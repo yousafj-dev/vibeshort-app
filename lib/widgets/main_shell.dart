@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:vibeshort/core/theme/app_theme.dart';
 import 'package:vibeshort/models/vibe_moderation.dart';
 import 'package:vibeshort/models/vibe_user.dart';
@@ -28,6 +29,44 @@ class MainShell extends StatefulWidget {
 
 class _MainShellState extends State<MainShell> {
   int _index = 0;
+
+  /// UX fix (final APK round): when the first Back was pressed
+  /// on the feed. A second Back within ~2 s exits the app;
+  /// after that window the next Back is a fresh first press.
+  DateTime? _lastBackPress;
+
+  /// Back handling for the shell root ONLY (pushed screens keep
+  /// their normal Back-to-pop behaviour, because this PopScope
+  /// sits on the shell route underneath them):
+  /// - on any non-Home tab, Back returns to the Home feed
+  ///   instead of leaving the app;
+  /// - on the feed, the first Back only shows the
+  ///   'dobara dabao' hint, and a second Back within ~2 s
+  ///   exits.
+  void _onBackPressed() {
+    if (_index != 0) {
+      _lastBackPress = null;
+      _homeKey.currentState?.setHostVisible(true);
+      setState(() => _index = 0);
+      return;
+    }
+    final now = DateTime.now();
+    final last = _lastBackPress;
+    if (last != null &&
+        now.difference(last) <= const Duration(seconds: 2)) {
+      SystemNavigator.pop();
+      return;
+    }
+    _lastBackPress = now;
+    ScaffoldMessenger.of(context)
+      ..clearSnackBars()
+      ..showSnackBar(
+        const SnackBar(
+          content: Text('Exit karne ke liye Back dobara dabao'),
+          duration: Duration(seconds: 2),
+        ),
+      );
+  }
 
   @override
   void initState() {
@@ -61,7 +100,14 @@ class _MainShellState extends State<MainShell> {
   }
 
   Widget _shell({bool isAdmin = false}) {
-    return Scaffold(
+    return PopScope(
+      // The shell route itself never pops on Back; _onBackPressed
+      // decides (tab -> Home, feed -> hint, double Back -> exit).
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _onBackPressed();
+      },
+      child: Scaffold(
       backgroundColor: AppTheme.bg,
       body: Column(
         children: [
@@ -144,6 +190,7 @@ class _MainShellState extends State<MainShell> {
             label: 'Profile',
           ),
         ],
+      ),
       ),
     );
   }

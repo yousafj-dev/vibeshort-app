@@ -100,6 +100,9 @@ class AuthService extends ChangeNotifier {
 
   static final AuthService instance = AuthService._();
 
+  /// Diagnostic log lines (auth_diag_log widget); empty in release builds.
+  List<String> get diagLines => const [];
+
   /// Session-marker keys. The marker records only THAT a session
   /// existed and its uid — never a credential. It is written on
   /// sign-in / sign-up and on every resolved signed-in event,

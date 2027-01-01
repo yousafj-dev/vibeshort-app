@@ -529,7 +529,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   title: Text('Data Saver',
                       style: TextStyle(color: AppTheme.text)),
                   subtitle: Text(
-                      'Play a lighter 540p stream in the feed',
+                      'Play a lighter 360p stream in the feed',
                       style: TextStyle(color: AppTheme.muted, fontSize: 12.5)),
                   value: _dataSaver,
                   activeColor: AppTheme.accent,

@@ -114,32 +114,26 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Center(
+                    // UX fix (final APK round): the extra camera
+                    // badge overlay on the DP is removed — the DP
+                    // itself is the tap target (the 'Tap to
+                    // change photo' label below says so), and the
+                    // tap area is exactly the avatar's own
+                    // 104x104 bounds, nothing spread wider.
                     child: GestureDetector(
                       onTap: _busy ? null : _changePhoto,
-                      child: Stack(
-                        children: [
-                          UserAvatar(
-                            photoUrl: _photoUrl,
-                            radius: 52,
-                            backgroundColor: AppTheme.card,
-                            icon: Icons.person,
-                            iconSize: 52,
-                            iconColor: AppTheme.muted,
-                          ),
-                          Positioned(
-                            right: 0,
-                            bottom: 0,
-                            child: Container(
-                              padding: const EdgeInsets.all(7),
-                              decoration: BoxDecoration(
-                                shape: BoxShape.circle,
-                                gradient: AppTheme.primaryGradient,
-                              ),
-                              child: const Icon(Icons.camera_alt,
-                                  size: 16, color: Colors.white),
-                            ),
-                          ),
-                        ],
+                      behavior: HitTestBehavior.opaque,
+                      child: SizedBox(
+                        width: 104,
+                        height: 104,
+                        child: UserAvatar(
+                          photoUrl: _photoUrl,
+                          radius: 52,
+                          backgroundColor: AppTheme.card,
+                          icon: Icons.person,
+                          iconSize: 52,
+                          iconColor: AppTheme.muted,
+                        ),
                       ),
                     ),
                   ),

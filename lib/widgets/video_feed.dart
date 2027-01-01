@@ -9,18 +9,20 @@ import 'package:vibeshort/widgets/video_card.dart';
 /// its video's document id so a card can never be re-bound to a
 /// different video while keeping a stale player.
 ///
-/// Preloading (test-apk-19, "feed feels jammed / slow"): the
-/// pager sets [PageView.allowImplicitScrolling], which keeps the
-/// pages ADJACENT to the visible one built. A neighbouring
-/// [VideoCard] therefore runs its player initialisation —
-/// network fetch + decoder setup + buffering — while the user is
-/// still watching the current video, instead of starting it at
-/// the moment the swipe lands (which was the visible stall on
-/// every swipe: spinner, then a late first frame). Adjacent
-/// cards initialise PAUSED (a card only plays when it is the
-/// active page), and a card two pages away leaves the tree and
-/// disposes its controller, so at most ~3 players are ever
-/// alive: previous, current, next.
+/// Preloading (test-apk-19, then performance fixes 25 Dec
+/// 2026): the pager sets [PageView.allowImplicitScrolling],
+/// which keeps the pages ADJACENT to the visible one built —
+/// but only the NEXT page is told to preload its player
+/// (network fetch + decoder setup + buffering, paused and
+/// muted, while the user is still watching the current video,
+/// instead of starting at the moment the swipe lands). The
+/// PREVIOUS page stays built as poster only: its controller is
+/// disposed on swipe-away, freeing the decoder, memory and
+/// network the old ~3-live-players design burned (hangs on
+/// weak phones, data spent on videos never watched). At most
+/// two players are ever alive per feed: current + next.
+/// Swiping back re-initialises the previous card from its
+/// poster at the saved position.
 ///
 /// Pull-to-refresh (fix round, item 8): when [onRefresh] is set
 /// and the user is on the FIRST video, dragging down past the top
@@ -42,6 +44,14 @@ class PagedVideoFeed extends StatefulWidget {
   /// viewer, where tab state does not apply.
   final ValueListenable<bool>? hostVisible;
 
+  /// Performance fixes (fix 9): false while this feed's home
+  /// tab (For You / Following) is not the selected one. No card
+  /// is active or preloaded then, so the inactive feed's cards
+  /// pause, mute and dispose their players (poster only)
+  /// instead of holding decoders — and possibly audio — behind
+  /// the visible feed. Defaults true (standalone viewer).
+  final bool feedActive;
+
   /// Called whenever the pager settles on a (different) video.
   /// The home feed uses it to count swipes for the AdMob
   /// interstitial cadence; null in the standalone viewer.
@@ -59,6 +69,7 @@ class PagedVideoFeed extends StatefulWidget {
     this.initialPage = 0,
     this.onRefresh,
     this.hostVisible,
+    this.feedActive = true,
     this.onVideoChanged,
     this.onPageChanged,
   });
@@ -145,9 +156,10 @@ class _PagedVideoFeedState extends State<PagedVideoFeed> {
     final pager = PageView.builder(
       controller: _pageCtrl,
       scrollDirection: Axis.vertical,
-      // Pre-build (and pre-buffer) the pages next to the visible
-      // one — see the class doc. This is the PageView knob that
-      // keeps adjacent pages in the tree.
+      // Pre-build the pages next to the visible one — see the
+      // class doc. This is the PageView knob that keeps
+      // adjacent pages in the tree; only the next one actually
+      // pre-buffers (preload below), the previous is poster.
       allowImplicitScrolling: true,
       itemCount: videos.length,
       onPageChanged: (i) {
@@ -161,7 +173,8 @@ class _PagedVideoFeedState extends State<PagedVideoFeed> {
       itemBuilder: (context, i) => VideoCard(
         key: ValueKey(videos[i].id),
         video: videos[i],
-        isActive: i == _current,
+        isActive: widget.feedActive && i == _current,
+        preload: widget.feedActive && i == _current + 1,
         hostVisible: widget.hostVisible,
       ),
     );
